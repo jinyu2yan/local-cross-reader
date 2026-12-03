@@ -1,7 +1,7 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 cd /d "%~dp0"
-title æ¨¡å‹ä¸‹è½½ç®¡ç†å™¨
+title Ä£ĞÍÏÂÔØ¹ÜÀíÆ÷
 
 set "PYW="
 if exist "%~dp0..\runtime\pythonw.exe" set "PYW=%~dp0..\runtime\pythonw.exe"
@@ -15,14 +15,14 @@ if not defined PYW (
 )
 
 if not defined PYW (
-  echo [é”™è¯¯] æ²¡æ‰¾åˆ° Pythonã€‚è¯·å…ˆå®‰è£… Python 3.10+ï¼Œå®‰è£…æ—¶å‹¾é€‰ "Add Python to PATH"ã€‚
+  echo [´íÎó] Ã»ÕÒµ½ Python¡£ÇëÏÈ°²×° Python 3.10+£¬°²×°Ê±¹´Ñ¡ "Add Python to PATH"¡£
   pause
   exit /b 1
 )
 
 netstat -ano | findstr /R /C:":9897 .*LISTENING" >nul
 if errorlevel 1 (
-  start "" /B %PYW% "%~dp0ä¸‹è½½ç®¡ç†å™¨.py"
+  start "" /B %PYW% "%~dp0ÏÂÔØ¹ÜÀíÆ÷.py"
   timeout /t 2 /nobreak >nul
 )
 start "" "http://127.0.0.1:9897"
