@@ -1,0 +1,2 @@
+-keep class com.example.localreader.MainActivity { *; }
+-keep class android.webkit.JavascriptInterface { *; }
