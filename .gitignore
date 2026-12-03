@@ -1,0 +1,69 @@
+# ===== 大体积模型 / AI 整合包（用「部署模型.bat」按需下载，不进仓库）=====
+ai-voice/
+tts/models/
+tts/cache/
+tts/*.log
+*.wav
+*.mp3
+*.pth
+*.ckpt
+*.onnx
+*.bin
+*.fst
+*.bz2
+*.tar.gz
+
+# ===== 书库 / 用户数据 =====
+library/
+dist/
+参考项目/
+assets/
+
+# ===== 构建产物 =====
+win/bin/
+win/obj/
+win/third_party/webview2.nupkg
+win/third_party/webview2/build/native/arm64/
+win/third_party/webview2/build/native/x86/
+win/third_party/webview2/runtimes/
+win/third_party/webview2/*.nupkg
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/.idea/
+android/*.apk
+android/app/*.apk
+android/build-log.txt
+# 签名私钥不公开：clone 后按 DEPLOY.md 生成自己的 reader.keystore
+android/reader.keystore
+*.jks
+*.keystore
+*.apk
+*.exe
+*.dll
+*.lib
+# WebView2 x64 编译依赖（头文件 + lib/dll）是必需的，例外保留
+!win/third_party/webview2/build/native/x64/
+!win/third_party/webview2/build/native/x64/**
+*.pdb
+*.iobj
+*.ipdb
+*.obj
+*.tlog
+*.opendb
+*.VC.db
+*.pma
+
+# ===== 日志 / 缓存 / 临时 =====
+*.log
+*.old
+*.bak
+*.tmp
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# ===== 本地项目数据（不公开）=====
+.workbuddy/
