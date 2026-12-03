@@ -1,0 +1,866 @@
+:root {
+  --font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --reader-font: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --reader-size: 18px;
+  --reader-line: 1.75;
+  --reader-para: 10px;
+  --reader-margin: 36px;
+}
+
+body[data-theme="dark"] {
+  --bg: #14161a;
+  --panel: #1e2127;
+  --panel-2: #262a31;
+  --text: #ffffff;
+  --muted: #b9c0cb;
+  --border: #343a44;
+  --accent: #6ea8ff;
+  --accent-soft: rgba(110, 168, 255, 0.22);
+  --danger: #ff7b72;
+  --scroll-track: #1a1d22;
+  --scroll-thumb: #4a525e;
+  --scroll-thumb-hover: #667085;
+}
+
+body[data-theme="light"] {
+  --bg: #ffffff;
+  --panel: #f5f6f8;
+  --panel-2: #eceef2;
+  --text: #22262c;
+  --muted: #6d7480;
+  --border: #d8dce3;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.16);
+  --danger: #d3403a;
+  --scroll-track: #f0f1f3;
+  --scroll-thumb: #c4c9d1;
+  --scroll-thumb-hover: #a3aab5;
+}
+
+body[data-theme="sepia"] {
+  --bg: #f4ecd8;
+  --panel: #eaddc0;
+  --panel-2: #e3d3b0;
+  --text: #4a3f2f;
+  --muted: #8a7a60;
+  --border: #d6c39c;
+  --accent: #9a6b2f;
+  --accent-soft: rgba(154, 107, 47, 0.2);
+  --danger: #b4473f;
+  --scroll-track: #eaddc0;
+  --scroll-thumb: #c8b48c;
+  --scroll-thumb-hover: #b09c73;
+}
+
+* { box-sizing: border-box; }
+
+/* 隐藏所有滚动条（横向/纵向），但保留滚轮、触控与拖动滚动能力 */
+::-webkit-scrollbar { width: 0; height: 0; display: none; background: transparent; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border: 0; }
+::-webkit-scrollbar-thumb:hover { background: transparent; }
+* { scrollbar-width: none; -ms-overflow-style: none; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-family);
+  font-size: 14px;
+  overflow: hidden;
+}
+button, input, select { font-family: inherit; }
+button { cursor: pointer; }
+
+#app { display: flex; flex-direction: column; height: 100vh; }
+
+#toolbar {
+  height: 54px;
+  flex: 0 0 54px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.book-title { color: var(--muted); max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toolbar-spacer { flex: 1; }
+/* 顶部按钮栏不换行：空间不够时 JS 加 toolbar-compact，只留图标不挤字。 */
+#toolbar { flex-wrap: nowrap; }
+.tool-btn { flex: 0 0 auto; white-space: nowrap; }
+body.toolbar-compact #toolbar .tool-label { display: none; }
+
+/* 右上角消息记录：所有提示只进这里，未读时按钮上亮红点 */
+#btn-info { position: relative; }
+.info-dot {
+  position: absolute; right: 4px; top: 4px; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--panel);
+}
+.info-dot[hidden] { display: none; }
+.info-center {
+  position: fixed; z-index: 90; top: 58px; right: 12px;
+  width: 360px; max-width: calc(100vw - 24px); max-height: min(70vh, 520px);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .45);
+}
+.info-center.hidden { display: none; }
+.info-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid var(--border); font-weight: 600;
+}
+.info-actions { display: flex; align-items: center; gap: 6px; }
+.info-close { background: transparent; color: var(--muted); border: 0; font-size: 20px; line-height: 1; padding: 0 2px; }
+.info-list { flex: 1; overflow-y: auto; padding: 4px 10px; }
+.info-item { padding: 8px 4px; border-bottom: 1px solid var(--border); }
+.info-item:last-child { border-bottom: 0; }
+.info-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
+.info-text { margin-top: 4px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.info-item.error .info-text { color: var(--danger); }
+#info-empty { padding: 10px 12px; margin: 0; }
+#info-empty.hidden { display: none; }
+/* 复制等即时回执：屏幕中央短暂浮层，几秒后自动消失，不进消息记录 */
+.screen-toast {
+  position: fixed; z-index: 200; left: 50%; top: 42%; transform: translate(-50%, -50%);
+  max-width: min(80vw, 420px); padding: 12px 20px; border-radius: 12px;
+  background: rgba(28, 32, 40, .94); color: #fff; font-size: 14px; line-height: 1.5;
+  text-align: center; box-shadow: 0 8px 28px rgba(0, 0, 0, .5); pointer-events: none;
+  opacity: 0; transition: opacity .18s ease;
+}
+.screen-toast.show { opacity: 1; }
+.info-item-actions { display: inline-flex; align-items: center; gap: 8px; }
+.info-block-menu {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  margin: 8px 0 2px; padding: 8px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--border);
+}
+.info-block-menu .mini-btn { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; }
+.info-block-hint { flex: 1 1 100%; font-size: 10px; color: var(--muted); word-break: break-all; }
+/* 屏蔽管理视图：与消息列表共用面板，占满剩余高度独立滚动 */
+.info-blocks-view { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.info-blocks-view.hidden { display: none; }
+.blocks-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted);
+}
+.blocks-head-actions { display: inline-flex; align-items: center; gap: 6px; }
+.blocks-head-actions .mini-btn { padding: 3px 8px; font-size: 11px; }
+.blocks-head-actions .mini-btn:disabled { opacity: .45; cursor: default; }
+.info-blocks-list { flex: 1; overflow-y: auto; padding: 4px 10px; }
+.info-block-item {
+  position: relative; padding: 8px 4px; border-bottom: 1px solid var(--border);
+}
+.info-block-item:last-child { border-bottom: 0; }
+.info-block-label { font-size: 12px; line-height: 1.5; color: var(--text); word-break: break-all; padding-right: 36px; }
+.info-block-sample {
+  font-size: 11px; line-height: 1.5; color: var(--muted); word-break: break-all;
+  padding-right: 36px; margin-top: 2px;
+}
+.info-block-item > .item-action { position: absolute; right: 2px; top: 8px; }
+#blocks-empty { padding: 10px 12px; margin: 0; }
+#blocks-empty.hidden { display: none; }
+.icon-btn, .tool-btn, .mini-btn, .nav-btn, .ctrl-btn, .play-btn {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 13px;
+  transition: background .15s, border-color .15s;
+}
+.icon-btn:hover, .tool-btn:hover, .mini-btn:hover, .nav-btn:hover, .ctrl-btn:hover { border-color: var(--accent); }
+.icon-btn { font-size: 18px; padding: 5px 10px; }
+.mini-btn { padding: 5px 9px; font-size: 12px; }
+.nav-btn { white-space: nowrap; padding: 6px 10px; }
+
+#body { flex: 1; display: flex; min-height: 0; }
+
+#sidebar {
+  width: 306px;
+  flex: 0 0 306px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+body.sidebar-hidden #sidebar { display: none; }
+
+/* 七个标签固定四列 = 两行（4+3），不再 flex-wrap 挤成三行占高度 */
+#side-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 8px; border-bottom: 1px solid var(--border); }
+.tab {
+  min-width: 0;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 7px 2px;
+  font-size: 12px;
+}
+.tab.active { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+
+.panel { display: none; flex: 1; flex-direction: column; min-height: 0; padding: 10px 12px 14px; overflow: hidden; }
+.panel.active { display: flex; }
+/* AI 面板整体不滚动：控制区固定，展开的折叠块由 JS 给内容区算好高度，
+   块内 .details-body 自己滚动——标题像「举牌子」停在上方，内容不会穿到标题底下。 */
+.panel[data-panel="ai"] { overflow-y: hidden; }
+/* 朗读控制区固定在面板顶部：滚动预合成长列表时按钮、倍速条始终可见 */
+.ai-sticky-top {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--panel);
+  padding-bottom: 6px; margin-bottom: 2px;
+  box-shadow: 0 6px 8px -6px rgba(0,0,0,.45);
+}
+/* AI 面板顶部控制区紧凑化：把这些行距收紧，避免占掉侧栏 1/4 */
+.panel[data-panel="ai"] .panel-head { margin: 2px 0 6px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 10px; font-weight: 600; }
+.panel-head.sub { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 12px; }
+.badge { font-size: 11px; color: var(--accent); background: var(--accent-soft); border-radius: 10px; padding: 2px 8px; font-weight: 400; }
+.hint { color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 10px; }
+
+.list { flex: 1; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.list-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--panel-2); cursor: pointer;
+}
+.list-item:hover { border-color: var(--accent); }
+.list-item.active { border-color: var(--accent); background: var(--accent-soft); }
+/* 当前章明确标出「当前」，不靠颜色猜 */
+.cur-badge {
+  flex: none; font-size: 10px; font-weight: 700; line-height: 1;
+  padding: 3px 5px; border-radius: 4px; background: var(--accent); color: #fff;
+}
+.cur-badge[hidden] { display: none; }
+/* 目录里的预合成语音标记：不挤压章节标题，手机/电脑同一套 */
+.pb-toc-badge {
+  flex: none; font-size: 10px; line-height: 1; white-space: nowrap;
+  padding: 3px 5px; border-radius: 4px;
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.pb-toc-badge.is-local { box-shadow: inset 0 0 0 1px var(--accent); }
+.pb-toc-badge[hidden] { display: none; }
+.list-item .item-main { flex: 1; min-width: 0; }
+.list-item .item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-item .item-sub { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.list-item .item-action { color: var(--accent); font-size: 12px; background: transparent; border: none; }
+.list-item .item-action.danger { color: var(--danger, #e06c75); margin-left: 8px; }
+.item-index { color: var(--muted); font-size: 11px; min-width: 24px; }
+
+#reader { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+/* 翻页栏恒定一行：宽度变化时只让中间位置文字收缩省略，按钮不换行、不跳高。 */
+#reader-header { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); flex-wrap: nowrap; }
+#reader-header .nav-btn { flex: 0 0 auto; }
+#location-label { flex: 1 1 auto; min-width: 0; text-align: center; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* 自绘滚动条：不用系统原生条，浮在阅读区右侧。桌面显示，手机端隐藏。
+   轨道本身不挡正文点击，只有滑块/轨道按下时才接管滚动。 */
+#custom-scrollbar {
+  position: absolute; top: 4px; right: 3px; bottom: 4px; width: 12px;
+  display: none; align-items: flex-start; justify-content: center;
+  padding: 2px 0; box-sizing: border-box; z-index: 22;
+  border-radius: 999px; background: var(--scroll-track);
+  opacity: 0; transition: opacity .15s; pointer-events: none;
+}
+#custom-scrollbar.visible { display: flex; opacity: .85; pointer-events: auto; }
+#custom-scrollbar .thumb {
+  width: 6px; min-height: 28px; border-radius: 999px;
+  background: var(--scroll-thumb); cursor: grab; touch-action: none;
+  transition: background .15s;
+}
+#custom-scrollbar .thumb:hover, #custom-scrollbar.dragging .thumb { background: var(--scroll-thumb-hover); cursor: grabbing; }
+@media (max-width: 760px), (max-height: 520px) {
+  #custom-scrollbar { display: none !important; }
+}
+/* 按页阅读：盖住当前页组之外的列，避免缩放后露出被裁掉半截的相邻页 */
+.page-mask { position: absolute; top: 0; bottom: 0; width: 0; background: var(--bg); z-index: 2; }
+.page-mask-left { left: 0; }
+.page-mask-right { right: 0; }
+
+#content {
+  position: absolute; inset: 0;
+  font-family: var(--reader-font);
+  font-size: var(--reader-size);
+  line-height: var(--reader-line);
+  padding: var(--reader-margin);
+  color: var(--text);
+}
+#content.page-mode {
+  /* 固定书页几何：列宽/列高固定（与窗口无关），由 JS 按字号行距算出；
+     窗口宽度只决定一屏放一页还是两页，不再改变分页结果。 */
+  column-width: calc(100% - 2 * var(--reader-margin));
+  /* 两页之间的中缝：按页面内边距计，保证整本书每页版式一致 */
+  column-gap: var(--reader-margin);
+  column-fill: auto;
+  /* 多列后续列在盒子外侧，transform 翻页时需要它们可见，由 #viewport 负责裁剪 */
+  overflow: visible;
+  transform-origin: 0 0;
+}
+body[data-font="serif"] { --reader-font: "SimSun", "Songti SC", Georgia, serif; }
+body[data-font="sans"] { --reader-font: "Microsoft YaHei", "PingFang SC", Arial, sans-serif; }
+body[data-font="kai"] { --reader-font: KaiTi, STKaiti, "Kaiti SC", serif; }
+
+#content p { margin: 0 0 var(--reader-para); text-indent: 2em; word-break: break-word; }
+#content h2, #content h3 { text-indent: 0; margin: 0 0 calc(var(--reader-para) + 8px); font-size: 1.15em; }
+/* 正在朗读的句子：醒目蓝底（优先级最高，即使之前读过也显示蓝） */
+#content .tts-unit.active,
+#content .tts-unit.read.active { background: var(--accent-soft); border-radius: 3px; box-shadow: 0 0 0 1px var(--accent); }
+/* 读过的句子：黄色荧光笔（不再单独列在侧栏） */
+#content .tts-unit.read { background: linear-gradient(transparent 52%, rgba(255, 213, 59, 0.2) 52%); border-radius: 2px; }
+/* 已预合成/已下载的句子：青色下划线，和已读黄、朗读蓝互不冲突；朗读蓝优先级最高 */
+#content .tts-unit.pb-done { box-shadow: inset 0 -2px 0 rgba(16, 185, 129, .85); border-radius: 2px; }
+#content .tts-unit.pb-done.active { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent), inset 0 -2px 0 rgba(16, 185, 129, .85); }
+#content.pdf-page { padding: 0; column-width: auto; overflow-y: auto; text-align: center; }
+#content.pdf-page canvas { display: block; margin: 12px auto; max-width: 100%; box-shadow: 0 2px 18px rgba(0,0,0,.25); }
+#content.epub-content { padding: var(--reader-margin); }
+/* 滚动模式：上下顶满阅读区，不裁内容也不留白；左右仍用 --reader-margin 控制行宽。
+   按页模式依赖上下 padding 做固定书页版式，必须保留。 */
+body[data-reader-mode="scroll"] #content,
+body[data-reader-mode="scroll"] #content.epub-content {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+#content.epub-content iframe { width: 100%; height: 100%; border: 0; }
+
+#empty-state {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px;
+  color: var(--muted); text-align: center; padding: 24px; pointer-events: none;
+}
+#empty-state.hidden { display: none; }
+.empty-icon { font-size: 46px; opacity: .6; }
+
+/* 底部「章节 / 页码」行与顶部位置栏重复，用户要求去掉；保留 DOM 供 JS 写入，不显示 */
+#reader-footer { display: none !important; }
+
+.settings-group { display: flex; flex-direction: column; gap: 11px; overflow-y: auto; min-height: 0; }
+.settings-group label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+.settings-group label.stack input { width: 100%; }
+.settings-group select, .settings-group input[type="text"] {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 7px; padding: 7px 8px; font-size: 13px;
+}
+.settings-group input[type="range"] { width: 100%; accent-color: var(--accent); }
+.val { color: var(--accent); float: right; }
+
+/* 预合成参数（音色/模型、语速）：手机远程也用这一组，选项直接从电脑读取 */
+.prebuilt-params { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.prebuilt-params label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.prebuilt-params select {
+  width: 100%; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 7px; padding: 7px 8px; font-size: 13px;
+}
+.prebuilt-params .hint { margin-top: 0; font-size: 11px; }
+.prebuilt-params .mini-btn { align-self: flex-start; flex: none; }
+
+.ai-controls { display: flex; gap: 6px; align-items: center; }
+.play-btn { flex: 1; color: var(--accent); border-color: var(--accent); }
+.ctrl-btn { padding: 7px 9px; font-size: 12px; }
+.ai-step-row { display: flex; gap: 6px; margin-top: 6px; }
+.ai-step-row .ctrl-btn { flex: 1; padding: 8px 6px; white-space: nowrap; }
+.ai-step-row .ctrl-btn:disabled { opacity: .45; cursor: default; }
+/* 点哪个按钮哪个亮：播放/暂停/停止当前状态用实心强调色标出 */
+.play-btn.active, .ctrl-btn.active {
+  background: var(--accent); color: #fff; border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft); font-weight: 600;
+}
+/* 音频播放加速：桌面放左侧 AI 面板，手机浮动在正文上 */
+/* Windows 窗口贴合按钮：默认隐藏，仅 WebView2 壳里由 JS 加 win-visible 显示 */
+.win-only { display: none !important; }
+.win-only.win-visible { display: inline-flex !important; }
+/* 桌面播放加速：标题 + 数值 + 滑块打包成一张小卡片，视觉上是一个整体 */
+.speed-control {
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; margin-top: 8px;
+}
+.speed-control-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.speed-control input[type="range"] { width: 100%; accent-color: var(--accent); }
+.speed-control .val, .speed-float .val { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.speed-float { display: none; }
+/* 复制菜单：右上角「⧉」按钮弹出，让用户选复制本屏还是本章（电脑/手机通用） */
+.copy-float { display: none; }
+.copy-float:not(.hidden) {
+  display: block; position: fixed; z-index: 115;
+  top: calc(48px + env(safe-area-inset-top, 0px)); right: 10px;
+  width: min(280px, calc(100vw - 20px));
+  padding: 10px 12px 12px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+.copy-float.hidden { display: none; }
+.copy-float-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 8px; }
+.copy-float-body { display: flex; flex-direction: column; gap: 6px; }
+.copy-option {
+  display: flex; flex-direction: column; gap: 3px; text-align: left;
+  padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--panel-2); color: var(--text); cursor: pointer;
+}
+.copy-option:hover { border-color: var(--accent); }
+.copy-option-title { font-size: 13px; font-weight: 600; }
+.copy-option-sub { font-size: 11px; color: var(--muted); line-height: 1.4; }
+/* 阅读设置悬浮窗：右上角按钮弹出，浮在正文上，边调边看效果（电脑/手机通用） */
+.look-float { display: none; }
+.look-float:not(.hidden) {
+  display: block; position: fixed; z-index: 110;
+  top: calc(48px + env(safe-area-inset-top, 0px)); right: 10px;
+  width: min(320px, calc(100vw - 20px)); max-height: calc(100vh - 90px);
+  padding: 10px 12px 12px; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+.look-float.hidden { display: none; }
+.look-float-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; margin-bottom: 8px; }
+.look-float-actions { display: inline-flex; align-items: center; gap: 8px; }
+.look-float-close { background: none; border: 0; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 2px; cursor: pointer; }
+.look-float-body { overflow: visible; }
+/* 手机倍速入口：桌面不显示，移动端媒体查询里放出来 */
+.mobile-speed-btn { display: none; }
+.tts-progress { height: 5px; background: var(--panel-2); border-radius: 3px; margin: 12px 0; overflow: hidden; }
+#tts-progress-bar { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.ai-section-title { font-size: 12px; color: var(--muted); margin: 10px 0 6px; font-weight: 600; }
+.prebuilt-block { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 6px; }
+.prebuilt-block .ai-section-title { margin-top: 6px; }
+.prebuilt-summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--accent); padding: 6px 0; }
+.prebuilt-summary::-webkit-details-marker { display: none; }
+.prebuilt-summary::before { content: '▾ '; }
+.prebuilt-block:not([open]) .prebuilt-summary::before { content: '▸ '; }
+.prebuilt-summary .badge { margin-left: auto; flex: 0 0 auto; white-space: nowrap; }
+#prebuilt-progress-bar { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+#prebuilt-status { margin-top: 6px; word-break: break-word; }
+/* 手机端只下载电脑已合成的音频，不显示发起合成的控件；桌面端反之 */
+.mobile-only, .mobile-label { display: none; }
+.desktop-only { display: block; }
+.spoken-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 60px; }
+.spoken-item {
+  padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-2); cursor: pointer; line-height: 1.55; font-size: 12px;
+}
+.spoken-item:hover { border-color: var(--accent); }
+.spoken-item.current { border-color: var(--accent); background: var(--accent-soft); }
+.spoken-item .spoken-index { color: var(--muted); margin-right: 6px; font-size: 11px; }
+
+/* 「举牌子」布局：summary 固定在自己那块内容上方，
+   下面的 .details-body 有独立滚动条（高度由 JS 按面板剩余空间算好），
+   内容滚到顶就停住，不会钻到标题底下被盖住。 */
+.panel[data-panel="ai"] details { flex: 0 0 auto; min-height: 0; }
+.panel[data-panel="ai"] details > .details-body {
+  max-height: var(--ai-body-h, 320px);
+  overflow-y: auto; min-height: 0;
+}
+.tts-settings { flex: 0 0 auto; max-height: none; overflow: visible; border-top: 1px solid var(--border); margin-top: 8px; padding-top: 6px; }
+.tts-settings[open] { flex: 0 0 auto; }
+.tts-settings summary { cursor: pointer; list-style: none; font-size: 12px; font-weight: 600; color: var(--accent); padding: 4px 0 8px; }
+.tts-settings summary::-webkit-details-marker { display: none; }
+.tts-settings summary::before { content: '▸ '; }
+.tts-settings[open] summary::before { content: '▾ '; }
+.tts-settings .settings-group { overflow: visible; }
+
+/* 折叠块标题：像头顶举的牌子，固定在自己那块内容的上方；
+   滚动只发生在 .details-body 内，标题下面不会有任何文字钻过去被遮住。 */
+.panel[data-panel="ai"] details > summary {
+  background: var(--panel);
+  padding-top: 8px;
+  margin-top: -1px;
+  box-shadow: 0 1px 0 var(--border), 0 6px 6px -6px rgba(0, 0, 0, .5);
+}
+
+.sync-row { display: flex; gap: 6px; margin-top: 8px; }
+/* 下载按钮仅手机端使用：用更高优先级覆盖 .sync-row 的 display:flex，避免电脑端出现 */
+.sync-row.mobile-only { display: none; }
+.sync-row .mini-btn { flex: 1; }
+#sync-address, .settings-group input[type="text"], #prebuilt-workers { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 8px; }
+
+/* 同步面板：地址/手动同步这类平时用不上的设置收进折叠块，默认收起，
+   把高度让给「桌面书库」列表，方便一次挑多本书下载。 */
+.sync-advanced { flex: 0 0 auto; margin: 2px 0 8px; border: 1px solid var(--border); border-radius: 8px; }
+.sync-advanced > summary {
+  list-style: none; cursor: pointer; padding: 7px 10px; font-size: 12px; color: var(--muted);
+  display: flex; align-items: center; gap: 6px;
+}
+.sync-advanced > summary::-webkit-details-marker { display: none; }
+.sync-advanced > summary::before { content: '▸'; font-size: 11px; color: var(--accent); }
+.sync-advanced[open] > summary::before { content: '▾'; }
+.sync-advanced[open] > summary { border-bottom: 1px solid var(--border); }
+.sync-advanced-body { padding: 6px 10px 10px; max-height: 46vh; overflow-y: auto; }
+/* 书库列表放大：占满面板剩余高度，书项加大点击区 */
+.panel[data-panel="sync"] #remote-list { flex: 1 1 auto; min-height: 160px; }
+.panel[data-panel="sync"] #remote-list .list-item { padding: 12px 12px; }
+.panel[data-panel="sync"] #remote-list .item-title { font-size: 14px; }
+.panel[data-panel="sync"] #remote-list .item-action { font-size: 13px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 7px; min-width: 52px; text-align: center; }
+
+/* 桌面端选中文字后的「从这里朗读」浮标：只有明确点它才从选区起读 */
+.selection-read-btn {
+  display: none; position: fixed; z-index: 100; left: 0; top: 0;
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 24px; padding: 10px 20px; font-size: 15px; cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0,0,0,.35); white-space: nowrap;
+}
+.selection-read-btn:hover { background: var(--border); }
+
+@media (max-width: 800px) {
+  /* 注意：侧栏覆盖式（position:absolute）只在 760px 手机断点启用。
+     若在 800px 就悬浮，761~800 这段 JS 仍按桌面布局（isMobileUi 阈值 760），
+     侧栏会盖在正文上把左边遮住——看起来像正文被裁切，且 EPUB/TXT/MOBI/PDF 全都会。
+     这段区间让侧栏正常占位，正文从侧栏右侧开始，不会被遮。 */
+  /* 书名可收缩省略，不再 display:none——否则缩窗口经过断点时
+     书名突然消失、再窄一点（手机断点）又突然出现，来回跳。 */
+  .book-title { display: block; max-width: 22vw; }
+  .tool-btn { padding: 6px 8px; font-size: 12px; }
+  #reader-header { gap: 4px; }
+  .nav-btn { padding: 5px 7px; font-size: 11px; }
+}
+
+/* 搜索：书架书名过滤 + 当前章节全文查找 */
+.search-input {
+  width: 100%; box-sizing: border-box; margin: 6px 0 8px; padding: 6px 9px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-2); color: var(--text); font-size: 13px; outline: none;
+}
+.search-input:focus { border-color: var(--accent); }
+.search-bar {
+  position: absolute; top: 46px; right: 12px; z-index: 60; width: 380px;
+  max-width: calc(100vw - 24px); box-sizing: border-box; padding: 10px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+}
+.search-bar.hidden { display: none; }
+.search-bar input {
+  width: calc(100% - 62px); box-sizing: border-box; padding: 6px 9px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-2); color: var(--text); font-size: 13px; outline: none;
+}
+.search-bar input:focus { border-color: var(--accent); }
+.search-results { max-height: 320px; overflow-y: auto; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.search-item { padding: 6px 8px; border-radius: 4px; cursor: pointer; color: var(--text); }
+.search-item:hover { background: var(--accent-soft); }
+
+/* ---- 自动同步 / 自动下载开关 ---- */
+/* 必须用 .settings-group label 前缀提高优先级：父级 .settings-group label 设了
+   flex-direction:column，同级 .auto-sync-toggle 选择器和它打平、写在后面才生效；
+   之前优先级更低，被当成竖排 → 勾选框独占一行、文字掉到下面还缩进一大截。 */
+.settings-group label.auto-sync-toggle {
+  /* 勾选框与文字必须同一行起排，宽度不够时只让文字内部折行，
+     不能整段文字掉到框下面（手机端 .mobile-only 的 flex-wrap:wrap 曾导致这样）。 */
+  display: flex; flex-wrap: nowrap; flex-direction: row; align-items: flex-start; gap: 8px; font-size: 12px;
+  color: var(--text); line-height: 1.5; margin: 6px 0 10px; cursor: pointer;
+}
+.auto-sync-toggle input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--accent); }
+.auto-sync-toggle span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.auto-sync-toggle.mobile-only { display: none; }
+/* 语音面板的「只朗读当前一章」勾选框，手机与电脑都显示 */
+.tts-scope-toggle { margin: 8px 0 0; }
+/* 系统语音不支持语速/音调时灰掉滑块并写明原因 */
+.settings-group label.cap-disabled { opacity: .55; }
+.cap-hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+.cap-hint.cap-ok { color: var(--accent); }
+
+/* ---- 预合成章节范围选择（点选 / 拖动连选 / 全选） ---- */
+.chapter-picker { margin: 8px 0; }
+/* 摘要固定独占一行、按钮组固定独占下一行：不因摘要文字长短在「同行/换行」间漂移 */
+.chapter-picker-head {
+  display: block;
+  margin-bottom: 6px; color: var(--muted); font-size: 12px;
+}
+/* 按钮组整体右对齐、不拆行；手机端媒体查询里改为平分整宽 */
+.chapter-picker-head > span:last-child { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; margin-top: 8px; }
+.chapter-pick-list {
+  /* 电脑端放大到约 18 行，选章节不用频繁滚；手机端在媒体查询里另压回小值 */
+  max-height: 336px; overflow-y: auto; padding: 5px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+  user-select: none; -webkit-user-select: none; touch-action: pan-y;
+}
+.chapter-pick-item {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px;
+  padding: 8px 9px; border-radius: 5px; cursor: pointer; font-size: 13px;
+  border-left: 3px solid transparent;
+}
+/* 标题下第二行：本章已预合成的音色构成（简称 + 句数） */
+.pb-voices {
+  flex: 0 0 100%; padding-left: 23px; font-size: 11px; line-height: 1.4;
+  color: var(--muted); white-space: normal;
+}
+.pb-voices:empty { display: none; }
+/* 独立勾选框：选中态不靠背景色（会被已合成状态色盖住），一眼可见 */
+.ch-check {
+  flex: none; width: 15px; height: 15px; border: 1px solid var(--border);
+  border-radius: 4px; background: var(--panel-2); position: relative;
+}
+.chapter-pick-item.picked .ch-check { background: var(--accent); border-color: var(--accent); }
+.chapter-pick-item.picked .ch-check::after {
+  content: '✓'; position: absolute; inset: 0; color: #fff; font-size: 11px;
+  font-weight: 700; line-height: 13px; text-align: center;
+}
+.chapter-pick-item .ch-name {
+  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 勾选与预合成状态共用一行：右侧显示该章电脑/本机已有多少句 */
+.pb-detail { flex: none; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+.chapter-pick-item:hover { background: var(--panel); }
+/* 选中态只加轻微描边+加粗文字，背景色让给下面的合成状态色 */
+.chapter-pick-item.picked { color: var(--text); font-weight: 600; }
+.chapter-pick-item.picked .ch-name { text-decoration: none; }
+/* 预合成进度：绿色=已完成、橙色=正在做、浅蓝=部分完成；与已朗读的黄色荧光笔区分 */
+.chapter-pick-item.pb-done { background: rgba(74, 222, 128, 0.14); border-left-color: #4ade80; }
+.chapter-pick-item.pb-doing { background: rgba(245, 158, 11, 0.18); border-left-color: #f59e0b; }
+.chapter-pick-item.pb-part { background: rgba(56, 189, 248, 0.12); border-left-color: #38bdf8; }
+.chapter-pick-item.has-remote { border-left-color: #38bdf8; }
+.chapter-pick-item.has-local { border-left-color: #4ade80; background: rgba(74, 222, 128, .10); }
+.chapter-pick-item.is-current .ch-name { color: var(--accent); }
+.pb-badge { float: right; font-weight: 700; }
+/* 章节状态已并入上面的勾选列表，不再单独占一个滚动区 */
+.prebuilt-storage { margin: 6px 0 4px; font-size: 12px; color: var(--accent); }
+.mini-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+.mini-btn.danger { color: var(--danger, #e06c75); border-color: var(--danger, #e06c75); }
+
+/* ---- 手机端 App 布局（桌面端不显示底部导航） ---- */
+/* 已读黄标、预合成绿线都只在「AI朗读」页面显示，其他面板正文保持干净。
+   class 本身由 applyStoredReadMarks/applyPrebuiltDone 在非 AI 面板移除，
+   这里再用 CSS 兜底，防止切面板瞬间残留的标记闪一下；朗读高亮(.active)不受影响。 */
+body:not([data-panel="ai"]) #content .tts-unit.read:not(.active) {
+  background: none !important;
+}
+body:not([data-panel="ai"]) #content .tts-unit.read:not(.active),
+body:not([data-panel="ai"]) #content .tts-unit.pb-done:not(.active) {
+  box-shadow: none !important;
+}
+
+#bottom-nav, .more-sheet { display: none; }
+.tool-ico { margin-right: 3px; }
+
+/* 手机布局：不能只看宽度——横屏时宽度变宽、高度变矮，原来的手机样式会整块失效
+   （底部导航消失、桌面按钮冒出来、目录变成全屏）。加上高度条件覆盖横屏。 */
+@media (max-width: 760px), (max-height: 520px) {
+  html, body { overscroll-behavior: none; }
+  #app { display: flex; flex-direction: column; height: 100dvh; padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px)); }
+  #toolbar {
+    height: 50px; flex: 0 0 50px; padding: 0 8px; gap: 5px; z-index: 20;
+  }
+  #toolbar #btn-sidebar { display: none; }
+  #toolbar .book-title { display: block; max-width: 38vw; font-size: 13px; }
+  #toolbar .tool-btn { padding: 6px 8px; font-size: 15px; }
+  #toolbar .tool-label { display: none; }
+  #toolbar .tool-ico { margin-right: 0; }
+  /* 顶部只留搜索和倍速；其余入口都在左侧/底部导航里 */
+  #btn-speed { display: inline-flex; align-items: center; justify-content: center; }
+  /* 手机端点正文句子即可从该句开始朗读：给句子一点可点击反馈 */
+  #content .tts-unit { cursor: pointer; }
+  /* 手机端预合成：选章 + 让电脑合成 + 下载/删除音频；桌面端那组按钮隐藏 */
+  .mobile-only, .sync-row.mobile-only { display: flex; flex-wrap: wrap; }
+  .desktop-only { display: none !important; }
+  /* 勾选框行不换行：覆盖上面 .mobile-only 的 flex-wrap:wrap，
+     让文字跟在框后面、宽度不够时内部折行，而不是整段掉到框下面。 */
+  .auto-sync-toggle.mobile-only { display: flex; flex-wrap: nowrap; }
+  .auto-sync-toggle { flex-wrap: nowrap; }
+  .mobile-label { display: inline; }
+  .desktop-label { display: none; }
+  #remote-prebuilt-status.mobile-only, #android-tts-hint.mobile-only {
+    display: block; font-size: 11px; opacity: .8; line-height: 1.5; margin: 4px 0;
+  }
+  #prebuilt-details #btn-prebuilt-start,
+  #prebuilt-details #btn-prebuilt-overwrite,
+  #prebuilt-details #btn-prebuilt-cancel,
+  #prebuilt-details #btn-prebuilt-refresh { display: none !important; }
+  /* 手机上章节选择头部：摘要独占一行，三个按钮另起一行平分整宽，不再挤成一团 */
+  .chapter-picker-head { display: block; }
+  .chapter-picker-head > span:last-child { display: flex; margin-left: 0; margin-top: 8px; }
+  .chapter-picker-head > span:last-child .mini-btn { flex: 1; padding: 7px 4px; }
+  /* 手机上章节列表别太长，够点就行 */
+  #prebuilt-details .chapter-pick-list { max-height: 180px; overflow-y: auto; }
+  #prebuilt-details .prebuilt-summary { font-size: 12px; }
+
+  #body { flex: 1; min-height: 0; display: block; position: relative; }
+  #sidebar { position: absolute; inset: 0; width: 100%; border-right: 0; z-index: 10; }
+  #reader { position: absolute; inset: 0; width: 100%; }
+  #side-tabs { display: none; }
+  body[data-mobile-view="panel"] #reader { display: none; }
+  body[data-mobile-view="reader"] #sidebar { display: none; }
+  /* 目录是覆盖式的半屏宽左侧边栏：正文保持原宽度渲染，不挤压、不重排；点章节/点底部「阅读」即收起。
+     这里必须保留 flex，否则 #viewport 在 block 布局里高度塌成 0，右侧正文看起来是空白。 */
+  body[data-mobile-view="panel"][data-panel="toc"] #reader { display: flex; }
+  body[data-mobile-view="panel"][data-panel="toc"] #sidebar {
+    inset: 0 auto 0 0; width: 50vw; height: 100%; border-right: 1px solid var(--border);
+    border-radius: 0 14px 14px 0; box-shadow: 8px 0 24px rgba(0, 0, 0, .4); overflow: hidden;
+  }
+  body[data-mobile-view="panel"][data-panel="toc"] .panel[data-panel="toc"] {
+    height: 100%; overflow-y: auto;
+  }
+
+  /* 手机翻页栏：位置信息独占一行居中，四个翻页按钮等宽排一排，
+     不再用 flex-wrap 把「下一章」挤到第二行孤零零一个。 */
+  #reader-header {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px; padding: 6px 8px; justify-content: stretch;
+  }
+  #location-label { order: -1; grid-column: 1 / -1; text-align: center; font-size: 12px; min-width: 0; }
+  #reader-header .nav-btn { padding: 6px 2px; font-size: 11px; text-align: center; }
+  .search-bar { top: 54px; right: 10px; width: calc(100vw - 20px); }
+  .info-center { top: 54px; right: 8px; width: min(340px, calc(100vw - 16px)); max-height: 60vh; }
+  .panel { padding: 10px 12px; }
+  /* 手机上朗读设置展开后要用完面板剩余高度；原来固定 46% 会把语速/音调裁掉，
+     下面明明还有空白却不能滚动。收起时仍只占一行。 */
+  .tts-settings[open] { flex: 1 1 auto; max-height: none; overflow: hidden; }
+  .tts-settings:not([open]) { flex: 0 0 auto; max-height: none; }
+  /* 手机把调速挪到正文上的悬浮窗，左侧面板里那份隐藏 */
+  .desktop-speed-row { display: none !important; }
+  /* 倍速面板挂在右上角按钮下方，默认收起，不压住正文 */
+  body[data-mobile-view="reader"] .speed-float:not(.hidden) {
+    display: block; position: fixed; z-index: 95;
+    top: calc(54px + env(safe-area-inset-top, 0px)); right: 8px; left: auto;
+    width: min(320px, calc(100vw - 24px)); padding: 12px 14px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .38);
+    /* 整个浮窗都能拖：非功能区域按下即拖动，禁掉默认触摸手势避免拖到一半页面跟着滚 */
+    cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .speed-float.hidden { display: none; }
+  .speed-float.dragging { cursor: grabbing; }
+  .speed-float-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+  .speed-float-grip { flex: 1; }
+  /* 交互控件恢复自己的光标与触摸行为，滑块要能正常左右滑 */
+  .speed-float button { cursor: pointer; }
+  .speed-float input[type="range"] { touch-action: auto; cursor: pointer; }
+  .speed-float-head button {
+    background: none; border: 0; color: var(--muted); font-size: 26px; line-height: 1;
+    min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  /* 播放/暂停放在悬浮栏最左边，做成明显的大按钮，方便手指点 */
+  #speed-float-play {
+    width: 46px; height: 46px; flex: none;
+    color: var(--accent); font-size: 27px; line-height: 1;
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+  }
+  #speed-float-play:active { transform: scale(.94); }
+  .speed-float-row { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+  /* 滑块整条做成 44px 高的触控区，轨道加粗、拇指加大到 30px，手指能抓住 */
+  .speed-float-row input[type="range"] {
+    flex: 1; min-width: 0; height: 44px; margin: 0; background: transparent;
+    -webkit-appearance: none; appearance: none;
+  }
+  .speed-float-row input[type="range"]::-webkit-slider-runnable-track {
+    height: 10px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border);
+  }
+  .speed-float-row input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 30px; height: 30px; border-radius: 50%;
+    margin-top: -11px; background: var(--accent); border: 3px solid var(--panel);
+    box-shadow: 0 1px 5px rgba(0, 0, 0, .45);
+  }
+  .speed-float-row input[type="range"]::-moz-range-track {
+    height: 10px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border);
+  }
+  .speed-float-row input[type="range"]::-moz-range-thumb {
+    width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+    border: 3px solid var(--panel); box-shadow: 0 1px 5px rgba(0, 0, 0, .45);
+  }
+  .speed-float-row .val { font-size: 15px; min-width: 48px; text-align: right; }
+
+  #bottom-nav {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 100;
+    height: calc(58px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--panel); border-top: 1px solid var(--border);
+  }
+  #bottom-nav button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; background: none; border: 0; color: var(--muted); font-size: 11px;
+  }
+  #bottom-nav button.active { color: var(--accent); }
+  #bottom-nav .nav-ico { font-size: 20px; line-height: 1; }
+
+  .more-sheet {
+    display: none; position: fixed; z-index: 110; right: 10px;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    width: 172px; padding: 6px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .more-sheet:not(.hidden) { display: block; }
+  .more-sheet button {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px;
+    background: none; border: 0; color: var(--text); font-size: 14px; text-align: left; border-radius: 6px;
+  }
+  .more-sheet button span { font-size: 18px; }
+  .chapter-pick-list { max-height: 200px; }
+}
+
+/* 手机横屏：高度只剩一半，把固定条压薄，正文尽量多留空间；浮层不能超出屏幕。 */
+@media (max-height: 520px) {
+  #app { padding-bottom: calc(44px + env(safe-area-inset-bottom, 0px)); }
+  #toolbar { height: 40px; flex-basis: 40px; padding: 0 6px; }
+  #toolbar .book-title { max-width: 26vw; font-size: 12px; }
+  #toolbar .tool-btn { padding: 4px 6px; font-size: 14px; }
+  #reader-header { padding: 3px 6px; }
+  #bottom-nav { height: calc(44px + env(safe-area-inset-bottom, 0px)); }
+  #bottom-nav button { font-size: 10px; gap: 0; }
+  #bottom-nav .nav-ico { font-size: 17px; }
+  .more-sheet { bottom: calc(48px + env(safe-area-inset-bottom, 0px)); }
+  .search-bar { top: 44px; }
+  .tts-settings[open] { max-height: none; }
+  body[data-mobile-view="reader"] .speed-float:not(.hidden) {
+    top: calc(40px + env(safe-area-inset-top, 0px));
+    right: 8px; left: auto; width: min(320px, calc(100vw - 24px));
+  }
+  .info-center { top: 44px; max-height: 65vh; }
+  /* 横屏面板滚动区域收紧，别把设置项顶出可视区 */
+  .panel { padding: 8px 10px; }
+  .hint { margin-top: 6px; }
+  #prebuilt-details .chapter-pick-list { max-height: 120px; }
+  .chapter-pick-list { max-height: 120px; }
+}
+
+/* MOBI 整页插图：原始图片常有 1800x2500 像素，不缩放就会被裁掉看不到全图 */
+.mobi-body img { max-width: 100%; height: auto; }
+/* 章首整页插图：按页边距内缩居中，别撑满整列贴到中缝与旁边那页混在一起 */
+.mobi-prefix { display: block; }
+.mobi-prefix img {
+  max-width: calc(100% - 2 * var(--reader-margin));
+  height: auto;
+  margin: 0 auto;
+  display: block;
+}
+
+/* 手机「检查更新」专用界面：不再把版本/下载结果塞进信息栏 */
+.update-dialog {
+  position: fixed; inset: 0; z-index: 130;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(0, 0, 0, .5);
+}
+.update-dialog.hidden { display: none; }
+.update-card {
+  width: min(360px, 100%); max-height: calc(100vh - 40px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .5); animation: update-pop .22s ease-out;
+}
+@keyframes update-pop { from { transform: translateY(12px) scale(.97); opacity: 0; } to { transform: none; opacity: 1; } }
+.update-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px; border-bottom: 1px solid var(--border);
+  font-size: 15px; font-weight: 600;
+}
+.update-x { background: none; border: 0; color: var(--muted); font-size: 22px; line-height: 1; padding: 0 2px; }
+.update-body { padding: 16px; }
+.update-versions {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  padding: 14px 12px; margin-bottom: 14px;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px;
+}
+.update-ver { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 84px; }
+.update-ver span { font-size: 11px; color: var(--muted); }
+.update-ver strong { font-size: 19px; color: var(--text); font-variant-numeric: tabular-nums; }
+.update-ver strong.new { color: var(--accent); }
+.update-arrow { font-size: 18px; color: var(--muted); }
+.update-status { font-size: 13px; line-height: 1.6; color: var(--text); }
+.update-status.busy { color: var(--accent); }
+.update-status.error { color: var(--danger); }
+.update-detail {
+  margin-top: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.6;
+  color: var(--muted); background: var(--panel-2);
+  border: 1px solid var(--border); border-radius: 8px; word-break: break-word;
+}
+.update-detail.hidden { display: none; }
+.update-foot { display: flex; gap: 8px; padding: 0 16px 16px; }
+.update-foot button { flex: 1; padding: 10px; font-size: 13px; border-radius: 9px; }
+.update-primary { background: var(--accent); color: #fff; border: 1px solid var(--accent); }
+.update-primary:disabled { opacity: .55; cursor: default; }
+.update-ghost { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+.update-primary.hidden { display: none; }
