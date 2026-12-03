@@ -1,0 +1,10 @@
+{
+  "name": "local-reader",
+  "version": "1.0.0",
+  "private": true,
+  "description": "本地阅读器 Web 核心；Windows 端为 C++/WebView2，安卓端为 WebView 壳。此 package 仅用于开发调试时的本地静态服务。",
+  "scripts": {
+    "dev": "node server.js",
+    "check": "node --check server.js && node --check reader/js/app.js && node --check reader/js/tts.js && node --check reader/js/adapters.js && node --check reader/js/sync.js && node --check reader/js/storage.js && node --check reader/js/settings.js && node --check reader/js/bookmarks.js"
+  }
+}
