@@ -40,6 +40,8 @@ python deploy_model.py
 模型来源（官方 release，可信）：
 `https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2`
 
+也可以用带界面的下载管理器：双击 `模型下载/打开下载管理器.bat`，在网页里一键下载 Kokoro（自动解压），还能随时暂停/继续；GPT-SoVITS 整合包填自己的直链即可，多个任务可分开控制。详情见 [DETAILS.md](DETAILS.md)。
+
 部署完成后启动语音服务：
 
 ```bash
