@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>本地阅读器</title>
+<link rel="icon" type="image/x-icon" href="favicon.ico">
+<link rel="apple-touch-icon" href="favicon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-theme="dark">
+<div id="app">
+  <header id="toolbar">
+    <button class="icon-btn" id="btn-sidebar" title="显示/隐藏侧栏">☰</button>
+    <div class="book-title" id="book-title">未打开书籍</div>
+    <div class="toolbar-spacer"></div>
+    <button class="tool-btn" id="btn-search" title="搜索书中文字"><span class="tool-ico">🔍</span><span class="tool-label">搜索</span></button>
+    <button class="tool-btn" id="btn-info" title="消息记录"><span class="tool-ico">ⓘ</span><span class="tool-label">消息</span><span class="info-dot" hidden></span></button>
+    <button class="tool-btn" id="btn-copy" title="复制正文（本屏 / 本章）" aria-pressed="false"><span class="tool-ico">⧉</span><span class="tool-label">复制</span></button>
+    <button class="tool-btn" id="btn-look" title="阅读设置（字号 / 行距 / 主题），边调边看效果" aria-pressed="false"><span class="tool-ico">Aa</span><span class="tool-label">设置</span></button>
+    <button class="tool-btn mobile-only" id="btn-mobile-play" title="播放/暂停朗读"><span class="tool-ico">▶</span></button>
+    <button class="tool-btn mobile-speed-btn" id="btn-speed" title="播放倍速（只改播放速度，不重合成）"><span class="tool-ico">⏩</span><span class="tool-label">倍速</span></button>
+    <button class="tool-btn win-only" id="btn-fit-window" title="窗口贴合：上方贴紧屏幕、下方贴任务栏、宽度占屏 66%"><span class="tool-ico">⊞</span><span class="tool-label">贴合窗口</span></button>
+    <input type="file" id="file-input" accept=".txt,.epub,.pdf,.mobi,.azw3,text/plain,application/epub+zip,application/pdf" multiple hidden>
+  </header>
+
+  <div id="info-center" class="info-center hidden">
+    <div class="info-head">
+      <span>消息记录</span>
+      <span class="info-actions">
+        <button class="mini-btn" id="btn-info-blocks">屏蔽管理</button>
+        <button class="mini-btn" id="btn-info-copy-all">全部复制</button>
+        <button class="mini-btn" id="btn-info-clear">清空</button>
+        <button class="info-close" id="btn-info-close" title="关闭">×</button>
+      </span>
+    </div>
+    <div id="info-list" class="info-list"></div>
+    <div id="info-empty" class="hint">本次打开还没有新消息。</div>
+    <div id="info-blocks-view" class="info-blocks-view hidden">
+      <div class="blocks-head">
+        <span>已屏蔽的提示</span>
+        <span class="blocks-head-actions">
+          <button class="mini-btn danger" id="btn-blocks-clear-all">全部解除</button>
+          <button class="mini-btn" id="btn-blocks-back">返回消息</button>
+        </span>
+      </div>
+      <div id="info-blocks-list" class="info-blocks-list"></div>
+      <div id="blocks-empty" class="hint">还没有屏蔽任何提示。点某条消息上的「屏蔽」即可添加规则。</div>
+    </div>
+  </div>
+
+  <div id="search-bar" class="search-bar hidden">
+    <input id="inbook-search" type="search" placeholder="在当前章节中搜索…" autocomplete="off">
+    <button class="mini-btn" id="search-close">关闭</button>
+    <div id="search-results" class="search-results"></div>
+  </div>
+
+  <div id="body">
+    <aside id="sidebar">
+      <nav id="side-tabs">
+        <button class="tab active" data-panel="library">书架</button>
+        <button class="tab" data-panel="toc">目录</button>
+        <button class="tab" data-panel="bookmarks">书签</button>
+        <button class="tab" data-panel="history">历史</button>
+        <button class="tab" data-panel="ai">AI朗读</button>
+        <button class="tab" data-panel="settings">设置</button>
+        <button class="tab" data-panel="sync">同步</button>
+      </nav>
+
+      <section class="panel active" data-panel="library">
+        <div class="panel-head"><span>我的书架</span><button class="mini-btn" id="btn-import-2">导入书籍</button></div>
+        <input id="book-search" class="search-input" type="search" placeholder="搜索书名…" autocomplete="off">
+        <div id="book-list" class="list"></div>
+        <div class="hint">支持 TXT / EPUB / PDF / MOBI / AZW3。书籍保存在本机，离线可读。</div>
+      </section>
+
+      <section class="panel" data-panel="toc">
+        <div class="panel-head"><span>目录</span><span id="toc-count" class="badge"></span></div>
+        <div id="toc-list" class="list"></div>
+      </section>
+
+      <section class="panel" data-panel="bookmarks">
+        <div class="panel-head"><span>书签</span><button class="mini-btn" id="btn-add-bookmark">＋ 添加</button></div>
+        <div id="bookmark-list" class="list"></div>
+      </section>
+
+      <section class="panel" data-panel="history">
+        <div class="panel-head"><span>阅读历史</span><button class="mini-btn" id="btn-clear-history">清空</button></div>
+        <div class="hint">退出时、每次同步时、以及同一本书连续打开时每天各记录一次。点击记录可跳回当时的位置。</div>
+        <div id="history-list" class="list"></div>
+      </section>
+
+      <section class="panel" data-panel="ai">
+        <div class="ai-sticky-top">
+        <div class="panel-head"><span>AI 朗读</span><span id="tts-status" class="badge">就绪</span></div>
+        <div class="ai-controls">
+          <button class="play-btn" id="tts-playpause">▶ 开始朗读</button>
+          <button class="ctrl-btn" id="tts-stop">⏹ 停止</button>
+        </div>
+        <div class="ai-step-row">
+          <button class="ctrl-btn" id="tts-prev" title="跳到上一句并朗读">⏮ 上一句</button>
+          <button class="ctrl-btn" id="tts-next" title="跳到下一句并朗读">下一句 ⏭</button>
+        </div>
+        <label class="auto-sync-toggle tts-scope-toggle" for="set-only-chapter"><input type="checkbox" id="set-only-chapter"><span>仅朗读本章</span></label>
+        <div class="speed-control desktop-speed-row" title="只改变播放速度，不重合成、不改音色">
+          <div class="speed-control-head"><span>播放加速</span><span id="playback-rate-val" class="val">1.0x</span></div>
+          <input type="range" id="playback-rate" min="50" max="300" step="5">
+        </div>
+        <div class="speed-control mobile-speed-row mobile-only" title="只改变播放速度，不重合成、不改音色">
+          <div class="speed-control-head"><span>播放加速（倍速）</span><span id="mobile-playback-rate-val" class="val">1.0x</span></div>
+          <input type="range" id="mobile-playback-rate" min="50" max="300" step="5">
+        </div>
+        </div>
+        <!-- 朗读进度条已移除（用户不需要）：JS 里对 #tts-progress-bar 的写入均做了空值保护 -->
+        <details class="prebuilt-block" id="prebuilt-details">
+          <summary class="prebuilt-summary"><span class="desktop-label">整本书预合成（电脑 GPU 批量转 MP3，手机可直接播）</span><span class="mobile-label">预合成与下载（当前书）</span><span id="prebuilt-mini-status" class="badge"></span></summary>
+          <div class="details-body">
+          <div class="chapter-picker">
+            <div class="chapter-picker-head">
+              <span id="chapter-pick-summary">未选择章节（默认整本书）</span>
+              <span>
+                <button class="mini-btn" id="btn-chapter-all">全选</button>
+                <button class="mini-btn" id="btn-chapter-fromcur">本章及之后</button>
+                <button class="mini-btn" id="btn-chapter-none">清空</button>
+              </span>
+            </div>
+            <div id="chapter-pick-list" class="chapter-pick-list"></div>
+          </div>
+          <div class="prebuilt-params mobile-only">
+            <label class="stack">音色 / 模型（手机远程控制电脑时选；电脑本机自动跟随朗读音色）
+              <select id="prebuilt-voice"><option value="">正在读取电脑音色…</option></select>
+            </label>
+            <label class="stack">合成语速（写进音频；改语速会重做这本书已合成的音频）
+              <select id="prebuilt-rate">
+                <option value="70">0.7x 慢速</option>
+                <option value="85">0.85x 稍慢</option>
+                <option value="100" selected>1.0x 正常</option>
+                <option value="115">1.15x 稍快</option>
+                <option value="130">1.3x 快速</option>
+                <option value="150">1.5x 更快</option>
+              </select>
+            </label>
+            <div id="prebuilt-config-note" class="hint">正在读取电脑预合成配置…</div>
+            <button class="mini-btn" id="btn-prebuilt-refresh-config">刷新电脑参数</button>
+          </div>
+          <label class="stack" id="prebuilt-workers-row">并行路数
+            <select id="prebuilt-workers">
+              <option value="1">1 路 · 最稳</option>
+              <option value="2">2 路 · 小显存</option>
+              <option value="3">3 路 · 较快</option>
+              <option value="4" selected>4 路 · 默认</option>
+              <option value="6">6 路 · 显存充足可试</option>
+            </select>
+          </label>
+          <div class="sync-row">
+            <button class="mini-btn primary" id="btn-prebuilt-start">补做未合成</button>
+            <button class="mini-btn danger" id="btn-prebuilt-overwrite">覆盖重做</button>
+            <button class="mini-btn" id="btn-prebuilt-cancel">取消</button>
+            <button class="mini-btn" id="btn-prebuilt-refresh">刷新状态</button>
+          </div>
+          <div class="sync-row mobile-only">
+            <button class="mini-btn primary" id="btn-prebuilt-remote-start">让电脑预合成所选章节</button>
+            <button class="mini-btn" id="btn-prebuilt-remote-cancel">取消电脑任务</button>
+          </div>
+          <div class="sync-row mobile-only">
+            <button class="mini-btn primary" id="btn-prebuilt-download">下载当前书的预合成音频</button>
+            <button class="mini-btn danger" id="btn-prebuilt-delete">删除本机预合成</button>
+          </div>
+          <div id="remote-prebuilt-status" class="hint mobile-only">电脑合成时手机可以锁屏离开；回到本 App 后会自动把新音频下载到手机。</div>
+          <div id="prebuilt-storage" class="prebuilt-storage hint"></div>
+          <div class="tts-progress"><div id="prebuilt-progress-bar"></div></div>
+          <div id="prebuilt-status" class="hint">未预合成。预合成后朗读会直接播放本地音频，无需实时等待，手机端连接本机 8766 也能使用。</div>
+          <div class="sync-row desktop-only">
+            <button class="mini-btn danger" id="btn-prebuilt-delete-desktop">删除这本书在电脑上的预合成（书本身保留）</button>
+          </div>
+          </div>
+        </details>
+        <details class="tts-settings">
+          <summary>朗读设置（语音引擎 / 音色 / 语速 / 音调）</summary>
+          <div class="details-body">
+          <div class="settings-group">
+            <label>语音引擎
+              <select id="set-tts-engine"><option value="auto">自动（推荐，优先 AI 自然语音）</option><option value="local-ai">AI 自然语音（本地，神经合成）</option><option value="windows">Windows 离线语音</option><option value="android">安卓离线语音</option><option value="system">浏览器本地语音</option><option value="ai">自定义 AI 语音接口</option></select>
+            </label>
+            <div class="mobile-only" id="android-tts-hint">手机上统一使用「系统语音」（安卓自带的文字转语音，可离线）；浏览器语音、Windows 语音和 AI 语音只在电脑端有效。没声音时先点下面的测试按钮检查中文语音包。</div>
+            <button class="mini-btn mobile-only" id="btn-test-android-tts">测试系统语音</button>
+            <label>音色 <select id="set-tts-voice"></select></label>
+            <label class="auto-sync-toggle" for="set-force-fresh-voice"><input type="checkbox" id="set-force-fresh-voice"><span>已有预合成也用当前新音色朗读（勾选后忽略预合成，改用实时合成）</span></label>
+            <label id="row-set-rate">语速 <span id="set-rate-val" class="val"></span><input type="range" id="set-rate" min="50" max="200" step="5"><span id="set-rate-cap" class="cap-hint"></span></label>
+            <label id="row-set-pitch">音调 <span id="set-pitch-val" class="val"></span><input type="range" id="set-pitch" min="50" max="150" step="5"><span id="set-pitch-cap" class="cap-hint"></span></label>
+            <label class="stack server-only">本地 AI 语音服务地址（桌面端默认 localhost）
+              <input type="text" id="set-local-ai-url" placeholder="http://127.0.0.1:8766">
+            </label>
+            <label class="stack server-only">自定义 AI 接口地址（POST JSON: {text,voice,rate,pitch} → {audioUrl} 或 {audio:base64}）
+              <input type="text" id="set-ai-url" placeholder="http://192.168.1.10:9000/tts">
+            </label>
+            <label class="stack server-only">API Key（可选）
+              <input type="text" id="set-ai-key" placeholder="可留空">
+            </label>
+          </div>
+          </div>
+        </details>
+      </section>
+
+      <section class="panel" data-panel="sync">
+        <div class="panel-head"><span>双端同步</span><span id="sync-status" class="badge">未连接</span></div>
+        <label class="auto-sync-toggle"><input type="checkbox" id="set-auto-sync" checked><span>自动同步进度与书签</span></label>
+        <label class="auto-sync-toggle mobile-only"><input type="checkbox" id="set-auto-download" checked><span>自动下载新预合成音频</span></label>
+        <details class="sync-advanced">
+          <summary>连接设置 / 手动同步（自动连上后一般不用展开）</summary>
+          <div class="sync-advanced-body">
+            <label class="stack">电脑地址（手机填一次，朗读和同步同时生效）
+                  <input type="text" id="set-pc-host" placeholder="192.168.2.8">
+            </label>
+            <div class="sync-row">
+              <button class="mini-btn" id="btn-pc-host-test">测试并应用</button>
+            </div>
+            <label class="stack">桌面端地址
+              <input type="text" id="sync-address" placeholder="http://192.168.2.8:8766">
+            </label>
+            <div class="sync-row">
+              <button class="mini-btn" id="btn-sync-test">测试连接</button>
+              <button class="mini-btn" id="btn-sync-info">获取地址</button>
+            </div>
+            <div class="sync-row">
+              <button class="mini-btn" id="btn-sync-pull-state">拉取进度/书签</button>
+              <button class="mini-btn" id="btn-sync-push-state">上传进度/书签</button>
+            </div>
+            <div class="sync-row">
+              <button class="mini-btn" id="btn-sync-pull-books">下载桌面书籍</button>
+              <button class="mini-btn" id="btn-sync-push-books">上传全部书籍</button>
+            </div>
+          </div>
+        </details>
+        <div class="ai-section-title">桌面书库</div>
+        <div id="remote-list" class="list"></div>
+        <div class="hint">同一 Wi-Fi 下会自动连上电脑。书在下面点「下载」进书架、点「打开」直接读；同步内容与进度自动进行。</div>
+      </section>
+    </aside>
+
+    <main id="reader">
+      <div id="reader-header">
+        <button class="nav-btn" id="btn-prev-chapter">◀ 上一章</button>
+        <button class="nav-btn" id="btn-prev-page">‹ 上一页</button>
+        <div id="location-label">打开一本书开始阅读</div>
+        <button class="nav-btn" id="btn-next-page">下一页 ›</button>
+        <button class="nav-btn" id="btn-next-chapter">下一章 ▶</button>
+      </div>
+      <div id="viewport">
+        <div id="content"></div>
+        <div id="custom-scrollbar" aria-hidden="true"><div class="thumb"></div></div>
+        <div id="empty-state">
+          <div class="empty-icon">📖</div>
+          <div>从书架选择一本书，或点击「导入」添加 TXT / EPUB / PDF</div>
+        </div>
+      </div>
+      <div id="reader-footer">
+        <span id="footer-left"></span>
+        <span id="footer-right"></span>
+      </div>
+    </main>
+  </div>
+  <button id="selection-read-btn" class="selection-read-btn">▶ 从这里朗读</button>
+
+  <div id="speed-float" class="speed-float hidden" aria-label="音频播放加速">
+    <div class="speed-float-head"><button id="speed-float-play" title="播放 / 暂停">▶</button><span class="speed-float-grip" title="按住拖动可移动控制台">⠿ 播放加速</span><button id="speed-float-close" title="收起调速窗">×</button></div>
+    <div class="speed-float-row">
+      <input type="range" id="float-playback-rate" min="50" max="300" step="5">
+      <span id="float-playback-rate-val" class="val">1.0x</span>
+    </div>
+  </div>
+
+  <div id="copy-float" class="copy-float hidden" aria-label="复制正文">
+    <div class="copy-float-head"><span>复制正文</span>
+      <button class="look-float-close" id="btn-copy-close" title="收起">×</button>
+    </div>
+    <div class="copy-float-body">
+      <button class="copy-option" id="copy-menu-visible">
+        <span class="copy-option-title">⧉ 复制本屏</span>
+        <span class="copy-option-sub">只复制当前窗口可见的内容</span>
+      </button>
+      <button class="copy-option" id="copy-menu-chapter">
+        <span class="copy-option-title">⧉ 复制本章</span>
+        <span class="copy-option-sub">复制当前章节全文</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="look-float" class="look-float hidden" aria-label="阅读设置（边调边看效果）">
+    <div class="look-float-head"><span>阅读设置</span>
+      <span class="look-float-actions"><button class="mini-btn" id="btn-reset-settings">恢复默认</button><button class="look-float-close" id="btn-look-close" title="收起设置窗">×</button></span>
+    </div>
+    <div class="look-float-body settings-group">
+      <label>主题
+        <select id="set-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="sepia">护眼</option></select>
+      </label>
+      <label>字体
+        <select id="set-font"><option value="system">系统默认</option><option value="serif">宋体 / 衬线</option><option value="sans">黑体 / 无衬线</option><option value="kai">楷体</option></select>
+      </label>
+      <label>字号 <span id="set-size-val" class="val"></span>
+        <input type="range" id="set-size" min="14" max="34" step="1">
+      </label>
+      <label>行距 <span id="set-line-val" class="val"></span>
+        <input type="range" id="set-line" min="14" max="40" step="1">
+      </label>
+      <label>段间距 <span id="set-para-val" class="val"></span>
+        <input type="range" id="set-para" min="0" max="28" step="1">
+      </label>
+      <label>页边距 <span id="set-margin-val" class="val"></span>
+        <input type="range" id="set-margin" min="8" max="80" step="2">
+      </label>
+      <label>阅读方式
+        <select id="set-mode"><option value="page">按页阅读</option><option value="scroll">按章滚动</option></select>
+      </label>
+      <label>TXT 编码（乱码时手动选，一般自动）
+        <select id="set-txt-encoding">
+          <option value="">自动识别</option>
+          <option value="utf-8">UTF-8</option>
+          <option value="gb18030">GB18030 / 简体</option>
+          <option value="big5">Big5 / 繁体</option>
+          <option value="utf-16le">UTF-16LE</option>
+        </select>
+      </label>
+      <label class="auto-sync-toggle"><input type="checkbox" id="set-simplified"><span>正文转简体（繁体书显示为简体，重新打开生效）</span></label>
+    </div>
+  </div>
+
+  <div id="more-sheet" class="more-sheet hidden">
+    <button data-panel="bookmarks"><span>🔖</span>书签</button>
+    <button data-panel="history"><span>🕘</span>历史</button>
+    <button data-panel="settings"><span>⚙</span>设置</button>
+    <button data-panel="sync"><span>⇅</span>同步</button>
+    <button id="btn-app-update" class="mobile-only"><span>⬆</span>检查更新</button>
+  </div>
+
+  <div id="update-dialog" class="update-dialog hidden">
+    <div class="update-card">
+      <div class="update-head">
+        <span>⬆ 检查更新</span>
+        <button id="update-close" class="update-x" title="关闭">×</button>
+      </div>
+      <div class="update-body">
+        <div class="update-versions">
+          <div class="update-ver"><span>本机版本</span><strong id="update-local">—</strong></div>
+          <div class="update-arrow">→</div>
+          <div class="update-ver"><span>电脑版本</span><strong id="update-remote">—</strong></div>
+        </div>
+        <div id="update-status" class="update-status">点击下方「检查更新」查看是否有新版本。</div>
+        <div id="update-detail" class="update-detail hidden"></div>
+      </div>
+      <div class="update-foot">
+        <button id="update-check" class="update-primary">检查更新</button>
+        <button id="update-install" class="update-primary hidden">下载并安装</button>
+        <button id="update-dismiss" class="update-ghost">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <nav id="bottom-nav">
+    <button data-panel="library" class="active"><span class="nav-ico">📚</span><span>书架</span></button>
+    <button data-panel="toc"><span class="nav-ico">📑</span><span>目录</span></button>
+    <button data-panel="reader"><span class="nav-ico">📖</span><span>阅读</span></button>
+    <button data-panel="ai"><span class="nav-ico">🔊</span><span>朗读</span></button>
+    <button id="nav-more"><span class="nav-ico">⋯</span><span>更多</span></button>
+  </nav>
+</div>
+
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/epub.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="js/vendor/mobi-bundle.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/zhconv.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/booksettings.js"></script>
+<script src="js/bookmarks.js"></script>
+<script src="js/readmarks.js"></script>
+<script src="js/history.js"></script>
+<script src="js/prebuilt.js"></script>
+<script src="js/tts.js"></script>
+<script src="js/adapters.js"></script>
+<script src="js/sync.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
