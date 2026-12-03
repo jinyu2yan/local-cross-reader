@@ -1,0 +1,25 @@
+{
+  "_说明": "下载任务清单。别人克隆仓库后双击「打开下载管理器.bat」，这里的内置任务会直接显示，可开始/暂停/继续。你也可以点网页下方「添加任务」填入任意直链。path 相对项目根目录；size 填 0 表示自动从服务器识别。",
+  "tasks": [
+    {
+      "id": "kokoro",
+      "name": "Kokoro 多语言语音模型（基础 AI 朗读，约 350MB）",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",
+      "path": "tts/models/kokoro-multi-lang-v1_0.tar.bz2",
+      "size": 0,
+      "extract": true,
+      "extract_to": "tts/models",
+      "note": "官方公开直链，下载后自动解压到 tts/models/。装完即可用基础 AI 朗读；只读小说可跳过。"
+    },
+    {
+      "id": "gptsovits",
+      "name": "GPT-SoVITS v5 整合包（高级音色，约 10–18GB，需自备链接）",
+      "url": "",
+      "path": "ai-voice/GPT-SoVITS-v5-20261006.7z",
+      "size": 0,
+      "extract": true,
+      "extract_to": "ai-voice/GPT-SoVITS-v5",
+      "note": "第三方整合包无稳定公开直链，需自行从 ModelScope/HuggingFace 获取后，把直链填进网页里的同名任务或用下方表单新增。下载完还须按 DEPLOY.md 放好参考音频与权重才能用高级音色。"
+    }
+  ]
+}
