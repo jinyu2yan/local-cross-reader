@@ -1763,22 +1763,61 @@
       // unlockIframes()（移除 sandbox）+ repairImages()（zip 内图片兜底）保证显示。
       this.book = window.ePub(this.buffer);
       await this.book.ready;
-      // 目录 href 统一去掉 ../ 前缀，和 spine href 对齐（否则 display() 找不到 section）
-      this.chapters = ((this.book.navigation && this.book.navigation.toc) || []).map(ch => {
-        const c = Object.assign({}, ch);
-        if (c.href) c.href = normalizeEpubHref(c.href);
-        // app.js 统一读 chapter.title；EPUB 目录项只有 label，少了它顶栏会显示 undefined。
-        if (!c.title) c.title = c.label || '';
-        return c;
-      });
-      if (!this.chapters.length) this.chapters = [{ label: '正文', title: '正文', href: undefined }];
+      const spineItems = (this.book.spine && this.book.spine.spineItems) || [];
+      this._spineHrefs = spineItems.map(s => normalizeEpubHref(s.href || ''));
+      // 递归拍平嵌套目录（subitems），且 href 统一去掉 ../ 前缀以对齐 spine
+      const flatToc = [];
+      const walkToc = list => {
+        (list || []).forEach(ch => {
+          if (!ch) return;
+          const c = Object.assign({}, ch);
+          if (c.href) c.href = normalizeEpubHref(c.href);
+          if (!c.title) c.title = (c.label || '').trim();
+          if (c.href || c.title) flatToc.push(c);
+          if (Array.isArray(c.subitems) && c.subitems.length) walkToc(c.subitems);
+        });
+      };
+      walkToc(this.book.navigation && this.book.navigation.toc);
+      this.chapters = flatToc;
+      // 很多 EPUB 的 nav.xhtml/toc.ncx 目录为空（如 <ol/>），但 spine 里有完整章节文件。
+      // 参考 Koodo Reader：目录为空时自动按 spine 逐节生成目录并提取 <title>/<h1>/<h2>，
+      // 跳过纯空导航页，彻底避免整本书只剩 1 个「正文」章节导致无法切章/卡在第一页。
+      if (!this.chapters.length && spineItems.length) {
+        const built = [];
+        for (let i = 0; i < spineItems.length; i++) {
+          const item = spineItems[i];
+          const href = normalizeEpubHref(item.href || '');
+          let title = '';
+          let hasContent = true;
+          try {
+            const raw = this.book.archive && this.book.archive.getText
+              ? await this.book.archive.getText('/' + (item.canonical || item.href || '').replace(/^\/+/, ''))
+              : '';
+            if (raw) {
+              const mH = raw.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i);
+              const mT = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+              const pick = (mH && mH[1]) || (mT && mT[1]) || '';
+              title = pick.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+              // 纯 nav.xhtml 且几乎无正文时跳过（避免第一页停在空目录页）
+              const bodyOnly = raw.replace(/[\s\S]*?<body[^>]*>/i, '').replace(/<\/body>[\s\S]*/i, '').replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+              if (/(^|\/)nav\.xhtml$/i.test(href) && spineItems.length > 1 && bodyOnly.length < 40) {
+                hasContent = false;
+              }
+            }
+          } catch (e) { /* ignore */ }
+          if (!hasContent) continue;
+          const label = title || ('第 ' + (built.length + 1) + ' 节');
+          built.push({ label, title: label, href });
+        }
+        this.chapters = built;
+      }
+      if (!this.chapters.length) this.chapters = [{ label: '正文', title: '正文', href: this._spineHrefs[0] || undefined }];
       // 目录项常只指向一章的第一个 XHTML，后续页在 spine 里没有对应目录项
       // （例如正文每章跨 2 个文件）。建立 href→spine 索引，预合成时把本章
       // 跨的所有文件都取上，否则朗读/预合成只能拿到每章第一页。
-      this._spineHrefs = ((this.book.spine && this.book.spine.spineItems) || []).map(s => normalizeEpubHref(s.href || ''));
       this._chapterSpine = this.chapters.map(ch => {
         const h = normalizeEpubHref(ch.href || '').split('#')[0];
-        return this._spineHrefs.indexOf(h);
+        return this._spineIndexOfHref ? this._spineIndexOfHref(h) : this._spineHrefs.indexOf(h);
       });
       // 先用章节数作为页数，让打开立刻可用；locations 遍历整本书很慢，放后台生成。
       this.pageCount = Math.max(1, this.chapters.length);
@@ -3032,13 +3071,34 @@
       align();
       requestAnimationFrame(() => requestAnimationFrame(align));
     }
-    nextPage() {
+    async nextPage() {
       if (this.mode !== 'page') { this.scrollByPages(1); return; }
-      this.rendition.next();
+      const before = this._physicalPageIndex();
+      const beforeLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const beforeCfi = beforeLoc && beforeLoc.start && beforeLoc.start.cfi;
+      try {
+        await Promise.race([this.rendition.next(), new Promise(r => setTimeout(r, 1500))]);
+      } catch (e) { /* ignore */ }
+      const afterLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const afterCfi = afterLoc && afterLoc.start && afterLoc.start.cfi;
+      // 某些 EPUB 的首节（如空 nav.xhtml / 封面）上 rendition.next() 会原地不动，兜底直接切到下一个 spine
+      if (beforeCfi === afterCfi && this._spineHrefs && before + 1 < this._spineHrefs.length) {
+        try { await this.safeDisplayHref(this._spineHrefs[before + 1]); } catch (e) { /* ignore */ }
+      }
     }
-    prevPage() {
+    async prevPage() {
       if (this.mode !== 'page') { this.scrollByPages(-1); return; }
-      this.rendition.prev();
+      const before = this._physicalPageIndex();
+      const beforeLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const beforeCfi = beforeLoc && beforeLoc.start && beforeLoc.start.cfi;
+      try {
+        await Promise.race([this.rendition.prev(), new Promise(r => setTimeout(r, 1500))]);
+      } catch (e) { /* ignore */ }
+      const afterLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const afterCfi = afterLoc && afterLoc.start && afterLoc.start.cfi;
+      if (beforeCfi === afterCfi && this._spineHrefs && before - 1 >= 0) {
+        try { await this.safeDisplayHref(this._spineHrefs[before - 1]); } catch (e) { /* ignore */ }
+      }
     }
     // 滚动模式跨物理 spine 页推进。目录章可能只指向一个极短标题页（例如「第一阶段」），
     // 正文在无目录项的后续 spine 文件里；按目录章跳会把正文整个跳过。这里按 rendition
@@ -3048,18 +3108,28 @@
       if (!this.rendition) return false;
       if (window.readerFollowReset) window.readerFollowReset();
       this._followDocTop = null;
+      const beforeIdx = this._physicalPageIndex();
       try {
         const nav = dir > 0 ? this.rendition.next() : this.rendition.prev();
-        // epub.js 的 next/prev 在个别 spine 文件（空白页/封面）上可能一直不 resolve。
-        // 上游 turnPage 用 chapterTurning 防重入，一次卡住后所有后续翻页/切章全部失效，
-        // 表现就是「点上下章没反应」。加超时兜底，保证锁一定释放。
+        // epub.js 的 next/prev 在个别 spine 文件（空白页/封面/空nav）上可能原地不动或不 resolve。
         await Promise.race([
           nav,
-          new Promise(resolve => setTimeout(() => resolve(null), 2500))
+          new Promise(resolve => setTimeout(() => resolve(null), 2000))
         ]);
-      } catch (e) { return false; }
+      } catch (e) { /* fallback below */ }
+      // 若 rendition.next/prev 原地卡死未前进，直接按 spine 索引直达下一物理页
+      const targetIdx = beforeIdx + (dir > 0 ? 1 : -1);
+      if (this._physicalPageIndex() === beforeIdx && this._spineHrefs &&
+          targetIdx >= 0 && targetIdx < this._spineHrefs.length) {
+        try {
+          await Promise.race([
+            this.safeDisplayHref(this._spineHrefs[targetIdx]),
+            new Promise(resolve => setTimeout(() => resolve(null), 2500))
+          ]);
+        } catch (e) { return false; }
+      }
       try { this.syncChapter(); } catch (e) { /* ignore */ }
-      return true;
+      return this._physicalPageIndex() !== beforeIdx;
     }
     // 滚动模式的「页」= 一个 XHTML spine 物理文件。按钮「下一页」一次跨一个 spine，
     // 所以总页数就是 spine 数、当前页就是当前 spine 序号：从头按到底的次数与总页数严格对应。
