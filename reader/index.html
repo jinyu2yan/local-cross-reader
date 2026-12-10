@@ -131,7 +131,10 @@
 
         <details class="card-fold" id="offline-fold">
           <summary><span class="fold-icon"><svg class="g"><use href="#g-download"/></svg></span><span class="row-main"><span class="row-title">离线语音 <span class="b-slot b-inline" id="slot-pb-badge"></span></span><span class="row-sub">提前生成好，听的时候不用等，手机也能离线听</span></span><svg class="g chev"><use href="#g-down"/></svg></summary>
-          <div class="fold-body b-slot b-legacy" id="slot-prebuilt"></div>
+          <div class="fold-body">
+            <div class="pb-size-summary" id="b-pb-size" hidden></div>
+            <div class="b-slot b-legacy" id="slot-prebuilt"></div>
+          </div>
         </details>
 
         <details class="card-fold" id="adv-listen">
@@ -329,6 +332,7 @@
   </div>
 
   <div class="pop menu" id="pop-card" hidden>
+    <div class="card-audio-info" id="pop-card-audio" hidden></div>
     <button data-a="open"><svg class="g"><use href="#g-book-open"/></svg>打开</button>
     <button data-a="detect"><svg class="g"><use href="#g-sparkle"/></svg>自动识别书名</button>
     <button data-a="rename"><svg class="g"><use href="#g-type"/></svg>改名</button>
@@ -479,7 +483,7 @@
         <div class="ai-scroll-body">
         <!-- 朗读进度条已移除（用户不需要）：JS 里对 #tts-progress-bar 的写入均做了空值保护 -->
         <details class="prebuilt-block" id="prebuilt-details">
-          <summary class="fold-summary"><span class="desktop-label">离线语音</span><span class="mobile-label">离线语音</span><span id="prebuilt-mini-status" class="badge" title="预合成状态：已完成表示本书音频已全部生成，手机端可直接下载播放"></span></summary>
+          <summary class="fold-summary"><span class="desktop-label">离线语音</span><span class="mobile-label">离线语音</span><span id="prebuilt-mini-status" class="badge" title="离线语音状态：已完成表示本书音频已全部生成，手机端可直接下载播放"></span></summary>
           <div class="details-body">
           <div class="chapter-picker">
             <div class="chapter-picker-head">
@@ -506,7 +510,7 @@
                 <option value="150">1.5x 更快</option>
               </select>
             </label>
-            <div id="prebuilt-config-note" class="hint">正在读取电脑预合成配置…</div>
+            <div id="prebuilt-config-note" class="hint">正在读取电脑离线语音配置…</div>
             <button class="mini-btn" id="btn-prebuilt-refresh-config">刷新电脑参数</button>
           </div>
           <label class="stack" id="prebuilt-workers-row">并行路数
@@ -525,20 +529,20 @@
             <button class="mini-btn" id="btn-prebuilt-refresh">刷新状态</button>
           </div>
           <div class="sync-row mobile-only">
-            <button class="mini-btn primary" id="btn-prebuilt-remote-start">让电脑预合成所选章节</button>
+            <button class="mini-btn primary" id="btn-prebuilt-remote-start">让电脑生成所选章节离线语音</button>
             <button class="mini-btn" id="btn-prebuilt-remote-cancel">取消电脑任务</button>
           </div>
           <div class="sync-row mobile-only">
-            <button class="mini-btn primary" id="btn-prebuilt-download">下载当前书的预合成音频</button>
+            <button class="mini-btn primary" id="btn-prebuilt-download">下载当前书的离线语音</button>
             <button class="mini-btn" id="btn-prebuilt-download-cancel" disabled>取消下载</button>
-            <button class="mini-btn danger" id="btn-prebuilt-delete">删除本机预合成</button>
+            <button class="mini-btn danger" id="btn-prebuilt-delete">删除本机离线语音</button>
           </div>
           <div id="remote-prebuilt-status" class="hint mobile-only">电脑合成时手机可以锁屏离开；回到本 App 后会自动把新音频下载到手机。</div>
           <div id="prebuilt-storage" class="prebuilt-storage hint"></div>
           <div class="tts-progress"><div id="prebuilt-progress-bar"></div></div>
-          <div id="prebuilt-status" class="hint">未预合成。预合成后朗读会直接播放本地音频，无需实时等待，手机端连接本机 8766 也能使用。</div>
+          <div id="prebuilt-status" class="hint">未生成离线语音。生成后朗读会直接播放本地音频，无需实时等待，手机端连接本机 8766 也能使用。</div>
           <div class="sync-row desktop-only">
-            <button class="mini-btn danger" id="btn-prebuilt-delete-desktop">删除这本书在电脑上的预合成（书本身保留）</button>
+            <button class="mini-btn danger" id="btn-prebuilt-delete-desktop">删除这本书在电脑上的离线语音（书本身保留）</button>
           </div>
           </div>
         </details>
@@ -551,7 +555,7 @@
               <span id="model-manager-status" class="badge">—</span>
             </div>
             <div class="model-manager-entry win-only" id="service-manager-entry">
-              <button class="mini-btn" id="btn-service-manager" title="打开服务管理器：查看本机服务状态与预合成任务，可取消正在进行的合成"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>服务管理器</button>
+              <button class="mini-btn" id="btn-service-manager" title="打开服务管理器：查看本机服务状态与离线语音任务，可取消正在进行的合成"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg>服务管理器</button>
             </div>
             <label>语音引擎
               <select id="set-tts-engine"><option value="auto">自动（推荐，优先 AI 自然语音）</option><option value="local-ai">AI 自然语音（本地，神经合成）</option><option value="windows">Windows 离线语音</option><option value="android">安卓离线语音</option><option value="system">浏览器本地语音</option><option value="ai">自定义 AI 语音接口</option></select>
@@ -559,7 +563,7 @@
             <div class="mobile-only" id="android-tts-hint">手机上统一使用「系统语音」（安卓自带的文字转语音，可离线）；浏览器语音、Windows 语音和 AI 语音只在电脑端有效。没声音时先点下面的测试按钮检查中文语音包。</div>
             <button class="mini-btn mobile-only" id="btn-test-android-tts">测试系统语音</button>
             <label>音色 <select id="set-tts-voice" class="voice-select"></select></label>
-            <label class="check auto-sync-toggle" for="set-force-fresh-voice"><input type="checkbox" id="set-force-fresh-voice"><span>已有预合成也用当前新音色朗读（勾选后忽略预合成，改用实时合成）</span></label>
+            <label class="check auto-sync-toggle" for="set-force-fresh-voice"><input type="checkbox" id="set-force-fresh-voice"><span>已有离线语音也用当前新音色朗读（勾选后忽略离线语音，改用实时合成）</span></label>
             <label id="row-set-rate">语速 <span id="set-rate-val" class="val"></span><input type="range" id="set-rate" min="50" max="200" step="5"><span id="set-rate-cap" class="cap-hint"></span></label>
             <label id="row-set-pitch">音调 <span id="set-pitch-val" class="val"></span><input type="range" id="set-pitch" min="50" max="150" step="5"><span id="set-pitch-cap" class="cap-hint"></span></label>
             <div class="unread-after-row">
@@ -591,7 +595,7 @@
           <button class="mini-btn" id="btn-sync-now">立即同步</button>
           <button class="mini-btn" id="btn-sync-pull-books">下载桌面书籍</button>
         </div>
-        <label class="check auto-sync-toggle mobile-only"><input type="checkbox" id="set-auto-download" checked><span>自动下载新预合成音频</span></label>
+        <label class="check auto-sync-toggle mobile-only"><input type="checkbox" id="set-auto-download" checked><span>自动下载新离线语音</span></label>
         <details class="sync-advanced">
           <summary>连接设置（自动连上后一般不用展开）</summary>
           <div class="sync-advanced-body">
@@ -687,7 +691,7 @@
             </label>
           </div>
           <label class="mark-color-item" title="正在朗读的句子高亮色">朗读 <input type="color" id="set-active-mark-color" value="#5a96ff"></label>
-          <label class="mark-color-item" title="已预合成的句子下面的绿线">预合成 <input type="color" id="set-pb-mark-color" value="#34c794"></label>
+          <label class="mark-color-item" title="已有离线语音的句子下面的绿线">离线语音 <input type="color" id="set-pb-mark-color" value="#34c794"></label>
           <button class="mark-color-custom" id="btn-mark-color-custom" title="沿用当前显示的配色，之后可各自修改">自定义</button>
         </div>
       </div>

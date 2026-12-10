@@ -187,3 +187,13 @@ body[data-reader-mode="scroll"] .edge { display: none; }
 
 /* utility classes with display:!important must still respect [hidden] */
 .only-phone[hidden], .only-desk[hidden], .b-win-only[hidden], .b-slot[hidden] { display: none !important; }
+
+/* real book cover image & offline audio size badge */
+.cover.has-cover { background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }
+.cover.has-cover .cover-t { display: none; }
+.cover-audio { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 2px 6px; border-radius: 6px;
+  background: rgba(0, 0, 0, .62); color: #fff; font-size: 10.5px; line-height: 1.35; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; backdrop-filter: blur(4px); pointer-events: none; }
+.cover-audio[hidden] { display: none !important; }
+.card-audio-info { padding: 6px 12px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.pb-size-summary { padding: 8px 10px; margin-bottom: 10px; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 500; }

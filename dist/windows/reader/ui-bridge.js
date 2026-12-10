@@ -200,6 +200,193 @@
   // ---------------------------------------------------------------------------
   function hue(name) { let h = 0; for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360; return h; }
   function coverBg(name) { const h = hue(name); return 'linear-gradient(150deg, hsl(' + h + ' 46% 46%), hsl(' + ((h + 42) % 360) + ' 44% 23%))'; }
+  function fmtBytes(bytes) {
+    const b = Number(bytes || 0);
+    if (!b || b <= 0) return '';
+    if (b < 1024 * 1024) return Math.max(1, Math.round(b / 1024)) + ' KB';
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(b >= 100 * 1024 * 1024 ? 0 : 1) + ' MB';
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  // ---- EPUB 封面提取与本地缩略图缓存 ----
+  const coverMem = new Map();
+  const coverQueue = [];
+  let coverRunning = false;
+  function getCachedCover(bookId) {
+    if (!bookId) return null;
+    if (coverMem.has(bookId)) return coverMem.get(bookId);
+    try {
+      const v = localStorage.getItem('lr_cover_v1_' + bookId);
+      if (v !== null) { coverMem.set(bookId, v); return v; }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function saveCachedCover(bookId, dataUrl) {
+    coverMem.set(bookId, dataUrl || '');
+    try { localStorage.setItem('lr_cover_v1_' + bookId, dataUrl || ''); } catch (e) { /* quota */ }
+  }
+  function applyCoverEl(el, bookId, name) {
+    if (!el) return;
+    const url = getCachedCover(bookId);
+    if (url) {
+      el.classList.add('has-cover');
+      el.style.background = 'url("' + url + '") center/cover no-repeat';
+    } else {
+      el.classList.remove('has-cover');
+      el.style.background = coverBg(name || '');
+    }
+  }
+  function updateCoverDom(bookId) {
+    if (!bookId) return;
+    $$('#grid .book').forEach(card => {
+      if (card.dataset.bookId === bookId) applyCoverEl($('.cover', card), bookId, card.dataset.bookName || '');
+    });
+    const cont = $('#continue');
+    if (cont && cont.dataset.bookId === bookId) applyCoverEl($('#cont-cover'), bookId, $('#cont-title') ? $('#cont-title').textContent : '');
+  }
+  function resolveZipPath(baseFile, rel) {
+    const dir = baseFile.includes('/') ? baseFile.slice(0, baseFile.lastIndexOf('/') + 1) : '';
+    const parts = (dir + rel).split('/');
+    const out = [];
+    for (const p of parts) {
+      if (!p || p === '.') continue;
+      if (p === '..') out.pop();
+      else out.push(p);
+    }
+    return out.join('/');
+  }
+  async function extractEpubCoverDataUrl(bookId) {
+    if (!window.JSZip || !window.BookStore || !BookStore.getBook) return '';
+    const rec = await BookStore.getBook(bookId);
+    const buf = rec && (rec.buffer || rec.data);
+    if (!buf) return '';
+    const zip = await JSZip.loadAsync(buf);
+    const contEntry = zip.file('META-INF/container.xml');
+    if (!contEntry) return '';
+    const contXml = await contEntry.async('string');
+    const mRoot = contXml.match(/full-path\s*=\s*["']([^"']+)["']/i);
+    if (!mRoot) return '';
+    const opfPath = mRoot[1];
+    const opfEntry = zip.file(opfPath);
+    if (!opfEntry) return '';
+    const opf = await opfEntry.async('string');
+    const doc = new DOMParser().parseFromString(opf, 'application/xml');
+    const items = Array.from(doc.querySelectorAll('manifest > item, item'));
+    let coverItem = items.find(it => /\bcover-image\b/i.test(it.getAttribute('properties') || ''));
+    if (!coverItem) {
+      const meta = doc.querySelector('meta[name="cover"]');
+      const cid = meta && meta.getAttribute('content');
+      if (cid) coverItem = items.find(it => it.getAttribute('id') === cid);
+    }
+    if (!coverItem) {
+      coverItem = items.find(it => /^image\//i.test(it.getAttribute('media-type') || '') &&
+        /cover/i.test((it.getAttribute('id') || '') + ' ' + (it.getAttribute('href') || '')));
+    }
+    if (!coverItem) return '';
+    const href = decodeURIComponent(coverItem.getAttribute('href') || '');
+    if (!href) return '';
+    const imgPath = resolveZipPath(opfPath, href);
+    const imgEntry = zip.file(imgPath) || zip.file(href);
+    if (!imgEntry) return '';
+    const blob = await imgEntry.async('blob');
+    return await new Promise(resolve => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxW = 240, maxH = 340;
+          const scale = Math.min(1, maxW / (img.naturalWidth || maxW), maxH / (img.naturalHeight || maxH));
+          const w = Math.max(1, Math.round((img.naturalWidth || maxW) * scale));
+          const h = Math.max(1, Math.round((img.naturalHeight || maxH) * scale));
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/jpeg', 0.78));
+        } catch (e) { resolve(''); }
+        finally { URL.revokeObjectURL(url); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(''); };
+      img.src = url;
+    });
+  }
+  function queueCover(bookId, type) {
+    if (!bookId || String(type || '').toUpperCase() !== 'EPUB') return;
+    if (getCachedCover(bookId) !== null) return;
+    if (coverQueue.includes(bookId)) return;
+    coverQueue.push(bookId);
+    if (coverRunning) return;
+    coverRunning = true;
+    (async () => {
+      while (coverQueue.length) {
+        const id = coverQueue.shift();
+        if (getCachedCover(id) !== null) continue;
+        try {
+          const dataUrl = await extractEpubCoverDataUrl(id);
+          saveCachedCover(id, dataUrl);
+          if (dataUrl) updateCoverDom(id);
+        } catch (e) { saveCachedCover(id, ''); }
+      }
+      coverRunning = false;
+    })();
+  }
+
+  // ---- 离线语音总占用体积统计（每本书汇总）----
+  const audioSizeByBook = new Map();
+  let audioSizeFetching = false;
+  function applyAudioSizeDom() {
+    $$('#grid .book').forEach(card => {
+      const badge = $('.cover-audio', card);
+      if (!badge) return;
+      const bytes = audioSizeByBook.get(card.dataset.bookId) || 0;
+      if (bytes > 0) {
+        badge.textContent = '离线语音 ' + fmtBytes(bytes);
+        badge.hidden = false;
+      } else {
+        badge.hidden = true;
+      }
+    });
+    const pbLine = $('#b-pb-size');
+    if (pbLine) {
+      const curId = currentBookId();
+      const bytes = curId ? (audioSizeByBook.get(curId) || 0) : 0;
+      if (bytes > 0) {
+        pbLine.textContent = '本书离线语音总占用：' + fmtBytes(bytes);
+        pbLine.hidden = false;
+      } else {
+        pbLine.hidden = true;
+      }
+    }
+  }
+  async function refreshAudioSizes() {
+    if (audioSizeFetching) return;
+    audioSizeFetching = true;
+    try {
+      const next = new Map();
+      if (window.Prebuilt && Prebuilt.statusBooks) {
+        const rows = await Prebuilt.statusBooks('') || [];
+        rows.forEach(r => {
+          if (!r || !r.bookId) return;
+          const b = Number(r.bytes || r.totalBytes || 0);
+          if (b > 0) next.set(r.bookId, (next.get(r.bookId) || 0) + b);
+        });
+      }
+      if (window.BookStore && BookStore.estimatePrebuiltBytes) {
+        const books = legacyBooks();
+        for (const bk of books) {
+          if (!bk.id) continue;
+          try {
+            const lb = await BookStore.estimatePrebuiltBytes(bk.id + '|');
+            if (lb > (next.get(bk.id) || 0)) next.set(bk.id, lb);
+          } catch (e) { /* ignore */ }
+        }
+      }
+      audioSizeByBook.clear();
+      next.forEach((v, k) => audioSizeByBook.set(k, v));
+      applyAudioSizeDom();
+    } catch (e) { /* ignore */ }
+    finally { audioSizeFetching = false; }
+  }
+
   let sortMode = 'recent';
   let cardBookId = null;
   function legacyBooks() {
@@ -236,10 +423,13 @@
     books.forEach(b => {
       const card = document.createElement('div');
       card.className = 'book' + (b.active ? ' current' : '');
-      card.innerHTML = '<button class="book-open" type="button"><div class="cover"><div class="cover-t"></div><span class="cover-type"></span></div></button>' +
+      card.dataset.bookId = b.id;
+      card.dataset.bookName = b.name;
+      card.innerHTML = '<button class="book-open" type="button"><div class="cover"><div class="cover-t"></div><span class="cover-type"></span><span class="cover-audio" hidden></span></div></button>' +
         '<div class="book-meta"><span class="book-name"></span><span class="book-prog"></span></div>' +
         '<button class="book-more" type="button" title="更多操作：识别书名、改名、删除"><svg class="g"><use href="#g-more"/></svg></button>';
-      $('.cover', card).style.background = coverBg(b.name);
+      applyCoverEl($('.cover', card), b.id, b.name);
+      queueCover(b.id, b.type);
       $('.cover-t', card).textContent = b.name;
       $('.cover-type', card).textContent = b.type || 'BOOK';
       $('.book-name', card).textContent = b.name;
@@ -247,10 +437,22 @@
       $('.book-prog', card).textContent = b.active ? '正在读' : b.size;
       if (b.active) $('.book-prog', card).classList.add('new');
       $('.book-open', card).addEventListener('click', () => openBookAndRead(b.id));
-      $('.book-more', card).addEventListener('click', e => { e.stopPropagation(); cardBookId = b.id; openPop('#pop-card', e.currentTarget); });
+      $('.book-more', card).addEventListener('click', e => {
+        e.stopPropagation();
+        cardBookId = b.id;
+        const info = $('#pop-card-audio');
+        if (info) {
+          const bytes = audioSizeByBook.get(b.id) || 0;
+          if (bytes > 0) { info.textContent = '离线语音占用：' + fmtBytes(bytes); info.hidden = false; }
+          else { info.hidden = true; }
+        }
+        openPop('#pop-card', e.currentTarget);
+      });
       grid.appendChild(card);
     });
     mirrorContinue();
+    applyAudioSizeDom();
+    refreshAudioSizes();
   }
   function mirrorContinue() {
     const box = $('#continue');
@@ -263,7 +465,8 @@
     if (!cur) return;
     box.dataset.bookId = cur.id;
     $('#cont-title').textContent = cur.name;
-    $('#cont-cover').style.background = coverBg(cur.name);
+    applyCoverEl($('#cont-cover'), cur.id, cur.name);
+    queueCover(cur.id, cur.type);
     $('#cont-cover-t').textContent = cur.name;
     const isOpen = cur.id === currentBookId();
     const loc = ($('#location-label') && $('#location-label').textContent) || '';
