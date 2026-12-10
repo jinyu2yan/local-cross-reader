@@ -1294,9 +1294,10 @@
       remove.onclick = async event => {
         event.stopPropagation();
         const desktop = !isMobileUi();
+        const fmtTag = book.type ? ('（' + String(book.type).toUpperCase() + ' 版）') : '';
         const msg = desktop
-          ? '确定从书架删除《' + book.name + '》？本机音频和电脑上的预合成会一起删除。'
-          : '确定从书架删除《' + book.name + '》？本机下载的预合成音频会一起删除，电脑上的书和预合成保留。';
+          ? '确定从书架删除《' + book.name + '》' + fmtTag + '？\n仅删除这一版本的本机与电脑离线语音，同名其它格式（如 EPUB / PDF）不受影响。'
+          : '确定从书架删除《' + book.name + '》' + fmtTag + '？\n仅删除本机这一版本的离线语音，电脑上的书和同名其它格式均不受影响。';
         if (!window.confirm(msg)) return;
         stopPrebuiltPoll();
         if (currentBook && currentBook.id === book.id) closeBook();
