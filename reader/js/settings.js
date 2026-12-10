@@ -19,6 +19,8 @@ window.Settings = (function () {
     activeMarkColor: '',
     // 已读黄标的半透明程度：null=跟随主题自带的透明度；0.1~0.9=用户自定。
     readMarkAlpha: null,
+    // 正文标记视觉风格预设：classic(默认荧光) | underline(雅致双线) | tint(柔雾淡底) | ink(暖纸墨韵) | clean(极简专注)
+    markStyle: 'classic',
     size: 18,
     line: 30,
     para: 10,
@@ -195,6 +197,7 @@ window.Settings = (function () {
     document.body.dataset.font = current.font;
     // 滚动模式正文上下顶满阅读区（左右仍按 margin 控制行宽），样式表按此标记切换。
     document.body.dataset.readerMode = current.mode;
+    document.body.dataset.markStyle = current.markStyle || 'classic';
     const root = document.documentElement;
     root.style.setProperty('--reader-size', current.size + 'px');
     root.style.setProperty('--reader-line', (Number(current.line) / current.size).toFixed(2));

@@ -138,7 +138,7 @@
         </details>
 
         <details class="card-fold" id="adv-listen">
-          <summary><span class="fold-icon"><svg class="g"><use href="#g-sliders"/></svg></span><span class="row-main"><span class="row-title">高级</span><span class="row-sub">朗读方式、音色、语速、语音模型</span></span><svg class="g chev"><use href="#g-down"/></svg></summary>
+          <summary><span class="fold-icon"><svg class="g"><use href="#g-sliders"/></svg></span><span class="row-main"><span class="row-title">高级</span><span class="row-sub">朗读方式、音色、语速、标记样式、语音模型</span></span><svg class="g chev"><use href="#g-down"/></svg></summary>
           <div class="fold-body b-slot b-legacy" id="slot-tts-settings"></div>
         </details>
       </div>
@@ -489,6 +489,7 @@
             <div class="chapter-picker-head">
               <span id="chapter-pick-summary">未选择章节（默认整本书）</span>
               <span>
+                <button class="mini-btn" id="btn-chapter-locate" title="把当前正在阅读的章节滚动到列表中间并高亮">定位本章</button>
                 <button class="mini-btn" id="btn-chapter-all">全选</button>
                 <button class="mini-btn" id="btn-chapter-fromcur">本章及之后</button>
                 <button class="mini-btn" id="btn-chapter-none">清空</button>
@@ -566,6 +567,16 @@
             <label class="check auto-sync-toggle" for="set-force-fresh-voice"><input type="checkbox" id="set-force-fresh-voice"><span>已有离线语音也用当前新音色朗读（勾选后忽略离线语音，改用实时合成）</span></label>
             <label id="row-set-rate">语速 <span id="set-rate-val" class="val"></span><input type="range" id="set-rate" min="50" max="200" step="5"><span id="set-rate-cap" class="cap-hint"></span></label>
             <label id="row-set-pitch">音调 <span id="set-pitch-val" class="val"></span><input type="range" id="set-pitch" min="50" max="150" step="5"><span id="set-pitch-cap" class="cap-hint"></span></label>
+            <div class="mark-preset-block" id="mark-preset-block">
+              <div class="mark-preset-title">正文标记样式（已读 / 朗读 / 离线语音）</div>
+              <div class="mark-preset-grid" id="mark-preset-grid">
+                <button type="button" class="mark-preset-btn active" data-mark-style="classic"><span class="mark-preset-name">默认荧光</span><span class="mark-preset-desc">保留原荧光笔 + 蓝框</span></button>
+                <button type="button" class="mark-preset-btn" data-mark-style="underline"><span class="mark-preset-name">雅致双线</span><span class="mark-preset-desc">细下划线，最不遮字</span></button>
+                <button type="button" class="mark-preset-btn" data-mark-style="tint"><span class="mark-preset-name">柔雾淡底</span><span class="mark-preset-desc">柔和圆角淡底胶囊</span></button>
+                <button type="button" class="mark-preset-btn" data-mark-style="ink"><span class="mark-preset-name">暖纸墨韵</span><span class="mark-preset-desc">已读轻淡，当前句突出</span></button>
+                <button type="button" class="mark-preset-btn" data-mark-style="clean"><span class="mark-preset-name">极简专注</span><span class="mark-preset-desc">只标当前正在读的句</span></button>
+              </div>
+            </div>
             <div class="unread-after-row">
               <button class="mini-btn" id="btn-unread-after" title="以鼠标框选的句子为界（没框选才用当前朗读句），把它之后的所有句子清成未读；两部设备一起生效">从选中的句子起，标记为未听</button>
               <span class="hint">从当前朗读句之后重新开始听：后面的句子不再显示已读黄标，重新读过的句子会再标上。</span>

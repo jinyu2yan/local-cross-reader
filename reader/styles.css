@@ -530,10 +530,81 @@ body[data-font="kai"] { --reader-font: KaiTi, STKaiti, "Kaiti SC", serif; }
 /* 已预合成/已下载的句子：青色下划线，和已读黄、朗读蓝互不冲突；朗读蓝优先级最高 */
 #content .tts-unit.pb-done { box-shadow: inset 0 -2px 0 var(--pb-mark); border-radius: 2px; }
 #content .tts-unit.pb-done.active { background: var(--active-mark); box-shadow: 0 0 0 1px var(--active-line), inset 0 -2px 0 var(--pb-mark); }
+
+/* ---- 正文标记样式预设（听书 → 高级切换，classic 为默认原样） ---- */
+/* 1. 雅致双线：极清爽，不遮文字 */
+body[data-mark-style="underline"] #content .tts-unit.read {
+  background: none; border-radius: 0;
+  text-decoration: underline; text-decoration-color: var(--read-mark);
+  text-decoration-thickness: 2px; text-underline-offset: 4px;
+}
+body[data-mark-style="underline"] #content .tts-unit.pb-done {
+  box-shadow: none;
+  border-bottom: 1.5px dotted var(--pb-mark); border-radius: 0;
+}
+body[data-mark-style="underline"] #content .tts-unit.active,
+body[data-mark-style="underline"] #content .tts-unit.read.active,
+body[data-mark-style="underline"] #content .tts-unit.pb-done.active {
+  background: var(--active-mark); border-radius: 4px; border-bottom: none; text-decoration: none;
+  box-shadow: inset 0 -2px 0 var(--active-line);
+}
+/* 2. 柔雾淡底：圆润轻柔，现代阅读器质感 */
+body[data-mark-style="tint"] #content .tts-unit.read {
+  background: color-mix(in srgb, var(--read-mark) 45%, transparent);
+  border-radius: 4px; padding: 1px 0;
+}
+body[data-mark-style="tint"] #content .tts-unit.pb-done {
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--pb-mark) 72%, transparent);
+  border-radius: 3px;
+}
+body[data-mark-style="tint"] #content .tts-unit.active,
+body[data-mark-style="tint"] #content .tts-unit.read.active,
+body[data-mark-style="tint"] #content .tts-unit.pb-done.active {
+  background: var(--active-mark); border-radius: 5px; padding: 1px 2px;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--active-line) 60%, transparent);
+}
+/* 3. 暖纸墨韵：已读文字轻轻退后，未读与当前句更清晰 */
+body[data-mark-style="ink"] #content .tts-unit.read {
+  background: none; opacity: 0.62;
+}
+body[data-mark-style="ink"] #content .tts-unit.pb-done {
+  box-shadow: none; border-bottom: 1px dashed color-mix(in srgb, var(--pb-mark) 65%, transparent);
+}
+body[data-mark-style="ink"] #content .tts-unit.active,
+body[data-mark-style="ink"] #content .tts-unit.read.active,
+body[data-mark-style="ink"] #content .tts-unit.pb-done.active {
+  opacity: 1; background: var(--active-mark); border-radius: 4px; border-bottom: none;
+  box-shadow: inset 3px 0 0 var(--active-line); padding-left: 3px;
+}
+/* 4. 极简专注：只柔和标出当前正在朗读的句子 */
+body[data-mark-style="clean"] #content .tts-unit.read:not(.active) { background: none; }
+body[data-mark-style="clean"] #content .tts-unit.pb-done:not(.active) { box-shadow: none; }
+body[data-mark-style="clean"] #content .tts-unit.active,
+body[data-mark-style="clean"] #content .tts-unit.read.active,
+body[data-mark-style="clean"] #content .tts-unit.pb-done.active {
+  background: var(--active-mark); border-radius: 4px;
+  box-shadow: inset 0 -2px 0 var(--active-line);
+}
+
 /* 标记显隐只认 body 的 data-marks（朗读/面板状态变化时由 JS 写入），与颜色样式彻底分开：
    改颜色/透明度不写这个属性，黄标不会因此消失；朗读蓝(.active)始终不受影响。 */
-body[data-marks="off"] #content .tts-unit.read:not(.active) { background: none; }
-body[data-marks="off"] #content .tts-unit.pb-done:not(.active) { box-shadow: none; }
+body[data-marks="off"] #content .tts-unit.read:not(.active) { background: none !important; text-decoration: none !important; opacity: 1 !important; }
+body[data-marks="off"] #content .tts-unit.pb-done:not(.active) { box-shadow: none !important; border-bottom: none !important; }
+
+/* 听书→高级里的标记样式预设选择器 */
+.mark-preset-block { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.mark-preset-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.mark-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.mark-preset-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--text); cursor: pointer; text-align: left;
+  transition: border-color .15s, background .15s;
+}
+.mark-preset-btn:hover { border-color: var(--accent); }
+.mark-preset-btn.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel-2)); }
+.mark-preset-name { font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+.mark-preset-desc { font-size: 11px; color: var(--muted); line-height: 1.25; }
 #content.pdf-page { padding: 0; column-width: auto; overflow-y: auto; text-align: center; }
 #content.pdf-page canvas { display: block; margin: 12px auto; max-width: 100%; box-shadow: 0 2px 18px rgba(0,0,0,.25); }
 #content.epub-content { padding: var(--reader-margin); }
@@ -966,7 +1037,7 @@ body[data-reader-mode="scroll"] #content.epub-content {
   margin-bottom: 6px; color: var(--muted); font-size: 12px;
 }
 /* 按钮组整体右对齐、不拆行；手机端媒体查询里改为平分整宽 */
-.chapter-picker-head > span:last-child { display: flex; justify-content: flex-end; gap: 8px; white-space: nowrap; margin-top: 8px; }
+.chapter-picker-head > span:last-child { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; white-space: nowrap; margin-top: 8px; }
 .chapter-pick-list {
   /* 电脑端放大到约 18 行，选章节不用频繁滚；手机端在媒体查询里另压回小值 */
   max-height: 336px; overflow-y: auto; padding: 5px;
@@ -1010,6 +1081,11 @@ body[data-reader-mode="scroll"] #content.epub-content {
 .chapter-pick-item.has-remote { border-left-color: #38bdf8; }
 .chapter-pick-item.has-local { border-left-color: #4ade80; background: rgba(74, 222, 128, .10); }
 .chapter-pick-item.is-current .ch-name { color: var(--accent); }
+@keyframes chapter-locate-pulse {
+  0% { box-shadow: 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 26%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.chapter-pick-item.locate-flash { animation: chapter-locate-pulse 1.2s ease-out; }
 .pb-badge { float: right; font-weight: 700; }
 /* 章节状态已并入上面的勾选列表，不再单独占一个滚动区 */
 .prebuilt-storage { margin: 6px 0 4px; font-size: 12px; color: var(--accent); }
@@ -1153,7 +1229,12 @@ body[data-tts-exited="1"] #content .tts-unit.pb-done:not(.active) {
     -webkit-appearance: none; appearance: none;
   }
   .speed-float-row input[type="range"]::-webkit-slider-runnable-track {
-    height: 10px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border);
+    height: 10px; border-radius: 6px;
+    background: linear-gradient(90deg, var(--accent) var(--fill, 50%), var(--panel-2) var(--fill, 50%));
+    border: 1px solid var(--border);
+  }
+  .speed-float-row input[type="range"]::-moz-range-progress {
+    height: 10px; border-radius: 6px; background: var(--accent);
   }
   .speed-float-row input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none; appearance: none; width: 30px; height: 30px; border-radius: 50%;

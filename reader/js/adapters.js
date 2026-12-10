@@ -58,14 +58,14 @@
         effAbsTop = cleanAbsTop + addHead;
       }
       wantScroll = effAbsTop - aim;
-    } else if (ctx.rel < 0) {
-      // 句子冒出屏幕上方：从上方出去就从上方回来，拉回顶部预留线。
-      wantScroll = cleanAbsTop - reserve;
-    } else if (ctx.rel > client - h) {
-      // 句子冒出屏幕下方：从下方出去就从下方回来，拉回底部预留线。
-      // 关键：这里必须在 rel<reserve 之前判，且不能用「按位移滚动」——
-      // 否则出屏句子会稳定在屏外 rel、后续每句都跟着卡在屏外，永远回不来。
-      wantScroll = cleanAbsTop - (client - reserve - h);
+    } else if (ctx.rel < 0 || ctx.rel > client - h) {
+      // 句子已被用户手动滑出屏幕外（上方或下方）：统一平稳拉回到稳定视线高度 aim，避免手机滚动模式乱跳。
+      if (cleanAbsTop < aim - 1 && ctx.setHead) {
+        const addHead = aim - cleanAbsTop;
+        ctx.setHead((ctx.head || 0) + addHead);
+        effAbsTop = cleanAbsTop + addHead;
+      }
+      wantScroll = effAbsTop - aim;
     } else if (ctx.rel < reserve) {
       // 还在顶部预留区内：视口不滚，让句子自己往下走，走到预留线再开始跟随。
       wantScroll = s.top;
@@ -1659,8 +1659,11 @@
             prevTop: this._followDocTop, prevRel: this._followRel, prevChapter: this._followChapter,
             chapter: this.chapterIndex, instant, rebase,
             setTop: t => {
+              this._settingScroll = true;
+              clearTimeout(this._settingScrollTimer);
               try { vp.scrollTo({ top: t, behavior: 'auto' }); }
               catch (e) { vp.scrollTop = t; }
+              this._settingScrollTimer = setTimeout(() => { this._settingScroll = false; }, 120);
             },
             setLift: v => window.readerFollowLift(v),
             setHead: v => window.readerFollowHead(v)
@@ -1723,6 +1726,8 @@
 
     async restoreLocation(location) {
       if (!location) return;
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
       this.chapterIndex = Math.max(0, Math.min(location.chapter || 0, this.chapters.length - 1));
       this.render();
       if (this.mode === 'page') { this.goToPage(location.page || 0); return; }
@@ -2141,8 +2146,12 @@
       // 把主文档的标记显隐真相同步到 iframe 根，供上面固定的 data-marks 规则使用。
       // 只是复制属性值，不含任何判定——改色/透明度时主文档 data-marks 没变，这里照抄即可。
       try {
-        if (doc.documentElement) doc.documentElement.dataset.marks =
-          (document.body && document.body.dataset.marks === 'on') ? 'on' : 'off';
+        if (doc.documentElement) {
+          doc.documentElement.dataset.marks =
+            (document.body && document.body.dataset.marks === 'on') ? 'on' : 'off';
+          doc.documentElement.dataset.markStyle =
+            (document.body && document.body.dataset.markStyle) || 'classic';
+        }
       } catch (e) { /* ignore */ }
       // 标记色与 styles.css 的 --read-mark/--pb-mark/--active-mark/--active-line 一一对应：
       // EPUB 正文在 iframe 里读不到主文档变量，这里内置一份同样的值，避免两处颜色对不上。
@@ -2188,6 +2197,35 @@
         style.id = 'reader-theme-style';
         doc.head.appendChild(style);
       }
+      const ms = settings.markStyle || 'classic';
+      let markCss = '';
+      if (ms === 'underline') {
+        markCss =
+          '.tts-unit.read{background:none!important;border-radius:0!important;text-decoration:underline!important;text-decoration-color:' + t.readMark + '!important;text-decoration-thickness:2px!important;text-underline-offset:4px!important;}' +
+          '.tts-unit.pb-done{box-shadow:none!important;border-bottom:1.5px dotted ' + t.pbMark + '!important;border-radius:0!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{background:' + t.activeMark + '!important;border-radius:4px!important;border-bottom:none!important;text-decoration:none!important;box-shadow:inset 0 -2px 0 ' + t.activeLine + '!important;}';
+      } else if (ms === 'tint') {
+        markCss =
+          '.tts-unit.read{background:color-mix(in srgb,' + t.readMark + ' 45%,transparent)!important;border-radius:4px!important;padding:1px 0!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
+          '.tts-unit.pb-done{box-shadow:inset 0 -1.5px 0 color-mix(in srgb,' + t.pbMark + ' 72%,transparent)!important;border-radius:3px!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{background:' + t.activeMark + '!important;border-radius:5px!important;padding:1px 2px!important;box-shadow:0 0 0 1.5px color-mix(in srgb,' + t.activeLine + ' 60%,transparent)!important;}';
+      } else if (ms === 'ink') {
+        markCss =
+          '.tts-unit.read{background:none!important;opacity:.62!important;}' +
+          '.tts-unit.pb-done{box-shadow:none!important;border-bottom:1px dashed color-mix(in srgb,' + t.pbMark + ' 65%,transparent)!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{opacity:1!important;background:' + t.activeMark + '!important;border-radius:4px!important;border-bottom:none!important;box-shadow:inset 3px 0 0 ' + t.activeLine + '!important;padding-left:3px!important;}';
+      } else if (ms === 'clean') {
+        markCss =
+          '.tts-unit.read:not(.active){background:none!important;}' +
+          '.tts-unit.pb-done:not(.active){box-shadow:none!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{background:' + t.activeMark + '!important;border-radius:4px!important;box-shadow:inset 0 -2px 0 ' + t.activeLine + '!important;}';
+      } else {
+        markCss =
+          '.tts-unit.active,.tts-unit.read.active{background:' + t.activeMark + '!important;border-radius:3px!important;box-shadow:0 0 0 1px ' + t.activeLine + '!important;}' +
+          '.tts-unit.read{background:linear-gradient(transparent 46%,' + t.readMark + ' 62%)!important;border-radius:3px!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
+          '.tts-unit.pb-done{box-shadow:inset 0 -2px 0 ' + t.pbMark + '!important;border-radius:2px!important;}' +
+          '.tts-unit.pb-done.active{background:' + t.activeMark + '!important;box-shadow:0 0 0 1px ' + t.activeLine + ',inset 0 -2px 0 ' + t.pbMark + '!important;}';
+      }
       // 只统一字体与行距，不再把所有元素 font-size 设成 inherit，
       // 否则标题、注释、小字会被抹平成同一个大小。
       style.textContent =
@@ -2208,16 +2246,9 @@
         '::-webkit-scrollbar-track{background:transparent!important;}' +
         '::-webkit-scrollbar-thumb{background:transparent!important;border:0!important;}' +
         '* {scrollbar-width:none!important;-ms-overflow-style:none!important;}' +
-        '.tts-unit.active,.tts-unit.read.active{background:' + t.activeMark + '!important;border-radius:3px!important;box-shadow:0 0 0 1px ' + t.activeLine + '!important;}' +
-        '.tts-unit.read{background:linear-gradient(transparent 46%,' + t.readMark + ' 62%)!important;border-radius:3px!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
-        '.tts-unit.pb-done{box-shadow:inset 0 -2px 0 ' + t.pbMark + '!important;border-radius:2px!important;}' +
-        '.tts-unit.pb-done.active{background:' + t.activeMark + '!important;box-shadow:0 0 0 1px ' + t.activeLine + ',inset 0 -2px 0 ' + t.pbMark + '!important;}' +
-        // 显隐只认 iframe 根上的 data-marks（由 applyTheme 开头从主文档同步过来），
-        // 不再在这里调 marksVisible() 重判：改颜色/透明度也会走 applyTheme，
-        // 若在这里判定，用户停在非 AI 面板改色时就会把黄标一起隐藏掉。
-        // 规则本身恒定存在，靠属性开关，样式改动不影响显隐。
-        'html[data-marks="off"] .tts-unit.read:not(.active){background:none!important;}' +
-        'html[data-marks="off"] .tts-unit.pb-done:not(.active){box-shadow:none!important;}';
+        markCss +
+        'html[data-marks="off"] .tts-unit.read:not(.active){background:none!important;text-decoration:none!important;opacity:1!important;}' +
+        'html[data-marks="off"] .tts-unit.pb-done:not(.active){box-shadow:none!important;border-bottom:none!important;}';
       // 书籍自带 CSS 常用 .chapter a{color:#000!important} 等高优先级规则，
       // 会压过上面注入的 a{...}!important。直接给每个链接写 inline !important
       // （CSS 中优先级最高），并让链接内子元素继承，确保各主题下都能正确着色。
@@ -3015,6 +3046,8 @@
     // 正文页沿用上一章号，到下一个有目录项的标题页才更新，从而实现「本章内连续滚动」。
     async advanceSection(dir) {
       if (!this.rendition) return false;
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
       try {
         const nav = dir > 0 ? this.rendition.next() : this.rendition.prev();
         // epub.js 的 next/prev 在个别 spine 文件（空白页/封面）上可能一直不 resolve。
@@ -3133,27 +3166,46 @@
       return this.units;
     }
 
-    // 朗读到属于别的 spine 页的句子时，自动把 rendition 翻到那一页。
-    // 用户反馈「朗读到一章第二页不会自动翻，手动点下一页才行」就是缺这一步。
-    async ensureUnitVisible(unit) {
+    // 朗读到属于别的 spine 页的句子时，一步直达那一页（不再逐页翻 8 次造成手机乱飞）。
+    // 返回 true 表示发生了物理页切换，false 表示已在当前页或无需切换。
+    async ensureUnitVisible(unit, isStale) {
       if (!unit) return false;
       const idx = (unit.localIndex !== undefined ? unit.localIndex : unit.index);
-      const doc = this.contentDocument();
-      if (doc && findUnitByText(doc, idx, unit.text)) return true;
       const want = unit.sectionHref ? normalizeEpubHref(unit.sectionHref).split('#')[0] : '';
-      if (!want || !this._spineHrefs) return false;
-      for (let guard = 0; guard < 8; guard++) {
-        const loc = this.rendition && this.rendition.currentLocation();
-        const cur = normalizeEpubHref((loc && loc.start && loc.start.href) || '').split('#')[0];
-        const ci = this._spineHrefs.indexOf(cur), wi = this._spineHrefs.indexOf(want);
-        if (ci < 0 || wi < 0 || ci === wi) break;
-        const moved = await this.advanceSection(wi > ci ? 1 : -1);
-        if (!moved) return false;
-        await new Promise(resolve => setTimeout(resolve, 120));
+      const doc = this.contentDocument();
+      const loc = this.rendition && this.rendition.currentLocation();
+      const cur = normalizeEpubHref((loc && loc.start && loc.start.href) || '').split('#')[0];
+      const ci = this._spineIndexOfHref ? this._spineIndexOfHref(cur) : (this._spineHrefs ? this._spineHrefs.indexOf(cur) : -1);
+      const wi = want ? (this._spineIndexOfHref ? this._spineIndexOfHref(want) : (this._spineHrefs ? this._spineHrefs.indexOf(want) : -1)) : -1;
+      // 已经在目标物理页且能找到句子，无需切换
+      if ((wi < 0 || wi === ci) && doc && findUnitByText(doc, idx, unit.text)) return false;
+      if (wi < 0 || !this._spineHrefs || !this._spineHrefs[wi]) return false;
+      if (isStale && isStale()) return false;
+      // 一步直达目标 spine 页，并清掉旧页的大框与锚点循环
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
+      this._resizeLoopOn = false;
+      if (this._anchorGen) this._anchorGen++;
+      this._anchorUntil = 0;
+      window.__ttsFollowUntil = 0;
+      const targetHref = this._spineHrefs[wi];
+      try {
+        await Promise.race([
+          this.safeDisplayHref(targetHref),
+          new Promise(resolve => setTimeout(resolve, 2500))
+        ]);
+      } catch (e) { return false; }
+      if (isStale && isStale()) return false;
+      try { this.syncChapter(); } catch (e) { /* ignore */ }
+      try { this.prepareContent(); } catch (e) { /* ignore */ }
+      // 等待 iframe 文档就绪（最多 5 帧）
+      for (let i = 0; i < 5; i++) {
+        if (isStale && isStale()) return false;
         const d2 = this.contentDocument();
-        if (d2 && findUnitByText(d2, idx, unit.text)) return true;
+        if (d2 && findUnitByText(d2, idx, unit.text)) break;
+        await new Promise(resolve => requestAnimationFrame(resolve));
       }
-      return false;
+      return true;
     }
 
     // DOM 里的 data-tts 是「当前 spine 文件内的序号」，而朗读队列是「整章序号」
@@ -3405,9 +3457,14 @@
         // 可滚动祖先，scrollIntoView 会连带滚多层，看着像来回跳。
         // 这里只滚真正承载滚动的那一个容器。句子已在视口内时按相邻两句的位移相对滚，
         // 保留用户手动调出来的屏幕位置；不在视口内才带回上方约 1/4 的起读位置。
+        // 终止可能残留的恢复/重排锚点循环，防止与朗读跟句互抢 scrollTop
+        this._resizeLoopOn = false;
+        if (this._anchorGen) this._anchorGen++;
+        this._anchorUntil = 0;
         const s = this._scrollState();
         if (s && s.el && s.max > 2) {
-          const frame = this.container && this.container.querySelector('iframe');
+          const frames = this.container ? Array.from(this.container.querySelectorAll('iframe')) : [];
+          const frame = frames.find(f => { try { return f.contentDocument === doc; } catch (e) { return false; } }) || frames[0] || null;
           const fd = frame ? frame.contentDocument : null;
           const de = fd && (fd.scrollingElement || fd.documentElement);
           const elRect = el.getBoundingClientRect();
@@ -3430,10 +3487,12 @@
             prevTop: this._followDocTop, prevRel: this._followRel, prevChapter: this._followChapter,
             chapter: this.chapterIndex, instant, rebase,
             setTop: t => {
-              // 跟句滚动前开启保护窗：epub.js 随后 setLayout 的 scrollTo(0) 会被
-              // unlockIframes 里的包装忽略，不让刚滚到的位置弹回章首。
+              // 跟句滚动前开启保护窗 + 程序化滚动标记，避免触发 readerOnScroll 反写进度
               window.__ttsFollowUntil = Date.now() + 2500;
+              this._settingScroll = true;
+              clearTimeout(this._followScrollTimer);
               this._setScrollTop(s.el, t);
+              this._followScrollTimer = setTimeout(() => { this._settingScroll = false; }, 120);
             },
             setLift: v => window.readerFollowLift(v),
             setHead: v => window.readerFollowHead(v)
@@ -3441,9 +3500,8 @@
           this._followDocTop = next.anchored ? next.docTop : null;
           this._followRel = next.rel;
           this._followChapter = next.chapter;
-        } else {
-          el.scrollIntoView({ block: 'start', behavior: 'auto' });
         }
+        // s.max <= 2 时说明短页无需滚动，绝不调用 el.scrollIntoView 以免触发多层祖先容器乱跳。
       }
     }
 
@@ -3616,6 +3674,8 @@
 
     async restoreLocation(location) {
       if (!location) return;
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
       const nextChapter = Math.max(0, Math.min(location.chapter || 0, this.chapters.length - 1));
       if (nextChapter !== this.chapterIndex) this._chapterUnits = null;
       this.chapterIndex = nextChapter;
@@ -3895,7 +3955,7 @@
         const units = await this.ensureAllUnits();
         const unit = units[index];
         const holder = unit && this.holders[unit.page];
-        if (holder) holder.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        if (holder) holder.scrollIntoView({ block: 'center', behavior: 'auto' });
       }
       // PDF 没有统一的 highlight 清蓝入口：读完的句子不再自己清 active，
       // 这里换句时统一清掉旧蓝，避免整章句子越读越蓝。

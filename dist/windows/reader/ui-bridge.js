@@ -33,6 +33,48 @@
     if (String(el.value) !== String(v)) el.value = v;
     emit(el, type || 'change');
   }
+  function syncRangeFill(el) {
+    if (!el || el.tagName !== 'INPUT' || el.type !== 'range') return;
+    const min = el.min !== '' ? Number(el.min) : 0;
+    const max = el.max !== '' ? Number(el.max) : 100;
+    const val = Number(el.value);
+    const pct = (Number.isFinite(val) && max > min)
+      ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
+      : 0;
+    el.style.setProperty('--fill', pct + '%');
+  }
+  function syncAllRangeFills() {
+    $$('input[type="range"]').forEach(syncRangeFill);
+  }
+  function hookRangeValueSetter() {
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    if (!desc || !desc.set || !desc.configurable || desc.set.__bRangeFillHook) return;
+    const origSet = desc.set;
+    const wrappedSet = function (v) {
+      origSet.call(this, v);
+      if (this.type === 'range') syncRangeFill(this);
+    };
+    wrappedSet.__bRangeFillHook = true;
+    Object.defineProperty(HTMLInputElement.prototype, 'value', {
+      configurable: true, enumerable: desc.enumerable, get: desc.get, set: wrappedSet
+    });
+  }
+  function scrollIntoContainerCenter(container, item, smooth) {
+    if (!container || !item) return;
+    const cRect = container.getBoundingClientRect();
+    const iRect = item.getBoundingClientRect();
+    if (!cRect.height || !iRect.height) return;
+    const targetTop = container.scrollTop + (iRect.top - cRect.top) - (cRect.height - iRect.height) / 2;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const top = Math.max(0, Math.min(maxTop, targetTop));
+    if (smooth && container.scrollTo) container.scrollTo({ top, behavior: 'smooth' });
+    else container.scrollTop = top;
+  }
+  function scrollTocToCurrent() {
+    const bodyEl = $('.pane[data-pane="toc"] .pane-body');
+    const active = $('#toc-list .list-item.active');
+    scrollIntoContainerCenter(bodyEl, active, false);
+  }
   function legacyItemById(id) {
     return id ? $('#book-list .list-item[data-book-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]') : null;
   }
@@ -136,10 +178,21 @@
     // Let app.js render/refresh that panel (toc, history, remote list, voices, prebuilt state ...).
     press($('#side-tabs .tab[data-panel="' + legacy + '"]'));
     if (legacyMobile()) body.dataset.mobileView = 'panel';
-    if (pane === 'listen') listenUsed = true;
+    if (pane === 'listen') {
+      listenUsed = true;
+      const fold = $('#offline-fold');
+      if (fold && fold.open && window.readerScrollPrebuiltCurrent) {
+        requestAnimationFrame(() => window.readerScrollPrebuiltCurrent());
+        setTimeout(() => window.readerScrollPrebuiltCurrent && window.readerScrollPrebuiltCurrent(), 90);
+      }
+    }
     if (pane === 'settings') refreshSettingsPane();
-    if (pane === 'toc') setTimeout(() => { const a = $('#toc-list .list-item.active'); if (a) a.scrollIntoView({ block: 'center' }); }, 60);
+    if (pane === 'toc') {
+      requestAnimationFrame(scrollTocToCurrent);
+      setTimeout(scrollTocToCurrent, 90);
+    }
     syncControls();
+    syncAllRangeFills();
     updateMini();
   }
   let listenUsed = false;
@@ -802,6 +855,10 @@
     on('#offline-fold', 'toggle', e => {
       const pd = $('#prebuilt-details');
       if (pd && pd.open !== e.target.open) pd.open = e.target.open; // app.js refreshes marks on its toggle
+      if (e.target.open && window.readerScrollPrebuiltCurrent) {
+        requestAnimationFrame(() => window.readerScrollPrebuiltCurrent());
+        setTimeout(() => window.readerScrollPrebuiltCurrent && window.readerScrollPrebuiltCurrent(), 80);
+      }
     });
 
     // settings pane
@@ -890,7 +947,15 @@
     const content = $('#content');
     if (content) new MutationObserver(() => setTimeout(hookFrames, 50)).observe(content, { childList: true, subtree: true });
     hookFrames();
+    hookRangeValueSetter();
+    const onRangeEvent = e => {
+      const t = e.target;
+      if (t && t.tagName === 'INPUT' && t.type === 'range') syncRangeFill(t);
+    };
+    document.addEventListener('input', onRangeEvent, true);
+    document.addEventListener('change', onRangeEvent, true);
     syncControls();
+    syncAllRangeFills();
     mirrorStatus();
     // Start on the bookshelf; app.js has already reopened the last book in the background, so
     // "continue reading" resumes exactly where the reader left off. Silent: app.js runs its own startup sync.
@@ -903,5 +968,5 @@
   window.bSetView = setView;
   window.bOpenPane = openPane;
   window.bClosePane = closePane;
-  window.bMirror = () => { wrapUnitTap(); mirrorStatus(); mirrorLibrary(); syncControls(); };
+  window.bMirror = () => { wrapUnitTap(); mirrorStatus(); mirrorLibrary(); syncControls(); syncAllRangeFills(); };
 })();

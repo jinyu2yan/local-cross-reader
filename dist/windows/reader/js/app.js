@@ -2974,6 +2974,12 @@
       if (readAlphaVal) readAlphaVal.textContent = pct + '%';
       const customized = !!(s.readMarkColor || s.activeMarkColor || s.pbMarkColor || a != null);
       if (customBtn) customBtn.classList.toggle('is-active', customized);
+      const ms = s.markStyle || 'classic';
+      $$('#mark-preset-grid .mark-preset-btn').forEach(btn => {
+        const on = btn.dataset.markStyle === ms;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
     };
     const applyMark = (key, val) => {
       Settings.set(key, val);
@@ -3000,6 +3006,12 @@
     if (readAlphaEl) readAlphaEl.addEventListener('input', () => {
       applyMark('readMarkAlpha', Number(readAlphaEl.value) / 100);
       syncMarkInputs();
+    });
+    $$('#mark-preset-grid .mark-preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        applyMark('markStyle', btn.dataset.markStyle || 'classic');
+        syncMarkInputs();
+      });
     });
     syncMarkInputs();
     window.readerSyncMarkInputs = syncMarkInputs;
@@ -3651,6 +3663,40 @@
     const endDrag = () => { drag = null; };
     document.addEventListener('pointerup', endDrag);
     document.addEventListener('pointercancel', endDrag);
+    // 将当前正在阅读的章节平滑滚动到离线语音章节列表视野中央（只滚列表自身，不拖外层面板）
+    function scrollChapterPickerToCurrent(opts) {
+      const o = opts || {};
+      const list = $('#chapter-pick-list');
+      if (!list) return false;
+      const idx = adapter ? (adapter.chapterIndex || 0) : -1;
+      const curItem = (idx >= 0 && list.querySelector('.chapter-pick-item[data-ch="' + idx + '"]'))
+        || list.querySelector('.chapter-pick-item.is-current');
+      if (!curItem) return false;
+      const cRect = list.getBoundingClientRect();
+      const iRect = curItem.getBoundingClientRect();
+      if (!cRect.height || !iRect.height) return false;
+      const targetTop = list.scrollTop + (iRect.top - cRect.top) - (cRect.height - iRect.height) / 2;
+      const maxTop = Math.max(0, list.scrollHeight - list.clientHeight);
+      const top = Math.max(0, Math.min(maxTop, targetTop));
+      if (o.smooth && list.scrollTo) list.scrollTo({ top, behavior: 'smooth' });
+      else list.scrollTop = top;
+      if (o.flash) {
+        curItem.classList.remove('locate-flash');
+        void curItem.offsetWidth;
+        curItem.classList.add('locate-flash');
+        clearTimeout(curItem._flashTimer);
+        curItem._flashTimer = setTimeout(() => curItem.classList.remove('locate-flash'), 1250);
+      }
+      return true;
+    }
+    window.readerScrollPrebuiltCurrent = scrollChapterPickerToCurrent;
+    const locateBtn = $('#btn-chapter-locate');
+    if (locateBtn) locateBtn.onclick = () => {
+      if (!currentBook || !adapter) { toast('请先打开一本书'); return; }
+      if (!scrollChapterPickerToCurrent({ smooth: true, flash: true })) {
+        toast('未找到当前章节');
+      }
+    };
     const allBtn = $('#btn-chapter-all');
     if (allBtn) allBtn.onclick = () => {
       const n = (adapter && adapter.chapters) ? adapter.chapters.length : 0;
@@ -4312,8 +4358,12 @@
       details.open = localStorage.getItem('reader.prebuilt.open') !== '0';
       details.addEventListener('toggle', () => {
         try { localStorage.setItem('reader.prebuilt.open', details.open ? '1' : '0'); } catch (e) { /* ignore */ }
-        // 展开时把已合成句子在正文划出来（折叠时无需刷新）
-        if (details.open) { refreshPrebuiltDoneMarks(); refreshPrebuiltChapterView(true); }
+        // 展开时把已合成句子在正文划出来，并将当前章滚动到列表视野内（折叠时无需刷新）
+        if (details.open) {
+          refreshPrebuiltDoneMarks();
+          refreshPrebuiltChapterView(true);
+          requestAnimationFrame(() => { if (window.readerScrollPrebuiltCurrent) window.readerScrollPrebuiltCurrent(); });
+        }
       });
     }
     // 两个按钮直接对应两种模式：补做未合成 / 覆盖重做，不再用下拉框选模式。
@@ -4825,6 +4875,7 @@
   }
 
   function bindTts() {
+    let ttsFollowSeq = 0;
     TTS.installNativeListeners();
     TTS.setCallbacks({
       onStart(unit, index) {
@@ -4847,17 +4898,36 @@
         setTtsButtons('play');
         const _pb = $('#tts-progress-bar'); if (_pb) _pb.style.width = Math.round((index / total) * 100) + '%';
         if (adapter && adapter.highlight) {
-          // 跨章队列的 index 是全书索引，正文 DOM 用的是章内索引
+          const seq = ++ttsFollowSeq;
+          const isStale = () => seq !== ttsFollowSeq || !TTS.state().playing;
           const local = unit.localIndex !== undefined ? unit.localIndex : unit.index;
-          // 带上当前朗读文本：正文按文本定位，避免章内索引错位划到上一句。
-          // EPUB 一章常跨多个 spine 文件，朗读到下一页的句子时先自动翻到那页，
-          // 再高亮（以前只高亮当前 iframe，找不到就停在上一页，看着像朗读不会翻页）。
-          const task = adapter.ensureUnitVisible
-            ? Promise.resolve(adapter.ensureUnitVisible(unit)).then(() => adapter.highlight(local, false, unit.text))
-            : adapter.highlight(local, false, unit.text);
-          Promise.resolve(task).then(() => renderLocation()).catch(() => {});
+          const targetChapter = Number.isFinite(unit.chapter) ? unit.chapter : adapter.chapterIndex;
+          (async () => {
+            try {
+              let jumpedView = false;
+              // 1. 若用户手动切到了别的章，先平稳切回语音正在读的那一章
+              if (adapter.chapterIndex !== targetChapter && adapter.goToChapter) {
+                await adapter.goToChapter(targetChapter);
+                if (isStale()) return;
+                if (adapter.refreshReadMarks) { try { adapter.refreshReadMarks(); } catch (e) {} }
+                jumpedView = true;
+              }
+              // 2. EPUB 若不在目标物理页，一步直达目标物理页（不再逐页步进乱飞）
+              if (adapter.ensureUnitVisible) {
+                const switched = await adapter.ensureUnitVisible(unit, isStale);
+                if (isStale()) return;
+                if (switched) jumpedView = true;
+              }
+              // 3. 跨章/跨页时传 instant=true 重建基准，确保平稳落到当前句
+              await adapter.highlight(local, jumpedView, unit.text);
+              if (isStale()) return;
+              renderLocation();
+              syncTocActive();
+            } catch (e) { /* ignore */ }
+          })();
+        } else {
+          syncTocActive();
         }
-        syncTocActive();
       },
       // 当前句播放进度：按页模式下长句跨两页时，读到「进入下一页的那个字」就提前翻页，
       // 不必等整句读完再翻。进度来自音频播放时间比，倍速时同样准确；无进度渠道不触发。
@@ -5513,6 +5583,7 @@
 
     $('#viewport').addEventListener('scroll', () => {
       updateCustomScrollbar(true);
+      if (adapter && adapter._settingScroll) return;
       if (adapter && Settings.get().mode === 'scroll') updateLocation();
     }, { passive: true });
 
