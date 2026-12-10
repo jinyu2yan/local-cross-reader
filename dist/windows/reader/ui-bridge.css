@@ -1,0 +1,189 @@
+/* B UI bridge styles (loaded after styles.css and b.css).
+   1) the original UI tree stays in #legacy-ui and is never shown;
+   2) original controls moved into B panes (.b-slot) get B colours and spacing;
+   3) the original reading engine (#viewport/#content) runs inside the B page (#paper). */
+
+#legacy-ui { display: none !important; }
+
+/* ---- original colour variables follow the B palette (moved controls use them) ---- */
+body[data-theme] {
+  --panel: var(--surface);
+  --panel-2: var(--surface-2);
+  --border: var(--line);
+  --border-strong: var(--line-2);
+  --danger: var(--bad);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --hover: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* ============================================================
+   Reading page: the original engine inside the B page
+   ============================================================ */
+/* Keep the reader laid out even while the bookshelf is showing, so the book that app.js
+   reopens at startup paginates at its real size and restores the exact page. */
+#v-reader[hidden] { display: flex !important; visibility: hidden; pointer-events: none; }
+#v-reader[hidden] * { visibility: hidden !important; }
+#v-library { z-index: 1; }
+
+/* The page fills the stage; app.js decides single/double page and scaling, as before. */
+#paper {
+  position: absolute; top: 8px; bottom: 8px; left: 56px; right: 56px; width: auto; transform: none;
+  display: flex; flex-direction: column; overflow: hidden;
+  --bg: var(--paper); /* page masks and the reading background use the paper colour */
+  background: var(--paper);
+}
+#paper #viewport { flex: 1; min-height: 0; background: var(--paper); }
+#paper .page-mask { background: var(--paper); }
+#paper #content { color: var(--text-read); }
+.edge { opacity: .55; }
+.stage:hover .edge { opacity: 1; }
+.edge-l { left: 8px; } .edge-r { right: 8px; }
+body[data-reader-mode="scroll"] .edge { display: none; }
+.prog input[type="range"]:disabled { opacity: .4; }
+.rail-btn:disabled .g { opacity: .5; }
+
+/* ============================================================
+   Moved original controls
+   ============================================================ */
+.b-slot:empty { display: none; }
+.b-inline { display: inline; margin-left: 6px; vertical-align: 1px; }
+.b-grow { flex: 1; min-width: 0; display: flex; }
+.b-list .list { gap: 4px; }
+.b-list .list-item {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px;
+  background: none; border: 0; color: var(--text); font-size: 14px; cursor: pointer; min-height: 0;
+}
+.b-list .list-item:hover { background: var(--surface-2); }
+.b-list .list-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.b-list .item-index { color: var(--faint); font-size: 12px; min-width: 22px; font-variant-numeric: tabular-nums; }
+.b-list .item-main { flex: 1; min-width: 0; }
+.b-list .item-title { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b-list .item-sub { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: normal; }
+.b-list .item-action {
+  flex: 0 0 auto; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--surface-2);
+  color: var(--text); font-size: 12.5px; border: 0; font-weight: 600;
+}
+.b-list .item-action:hover { background: var(--surface-3); }
+.b-list .item-action.danger { color: var(--bad); }
+.b-list .hint { color: var(--muted); font-size: 13px; padding: 16px 8px; margin: 0; }
+.b-list.inset { margin: 0 8px 10px; }
+#slot-bm, #slot-hist { margin-top: 10px; }
+.hist-head { display: flex; align-items: flex-start; gap: 8px; }
+.hist-head .note { flex: 1; margin-top: 4px; }
+.cur-badge, .pb-toc-badge { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+
+/* listen pane: activity bar + detail from the original panel */
+#slot-activity .ai-activity-bar { margin: 0 0 10px; background: var(--surface); border-color: transparent; border-radius: 12px; padding: 9px 12px; font-size: 13px; }
+#slot-activity .ai-current-detail { margin: -4px 0 10px; background: var(--surface); border-color: transparent; border-radius: 12px; }
+.player-sub { display: flex; justify-content: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+#slot-speed { margin-top: 10px; }
+#slot-speed .speed-control { background: transparent; border: 0; padding: 0; margin: 0; }
+#slot-speed .speed-control-head { font-size: 12.5px; }
+#slot-speed input[type="range"] { accent-color: var(--accent); }
+
+/* folds that host original blocks */
+.b-legacy { font-size: 13px; }
+.b-legacy .details-body { padding: 0; max-height: none !important; overflow: visible !important; }
+.b-legacy .settings-group { overflow: visible; gap: 14px; }
+.b-legacy .settings-group label, .b-legacy label.stack { color: var(--muted); font-size: 12.5px; }
+.b-legacy select, .b-legacy input[type="text"], #slot-search-input input, #rename-dlg .b-text {
+  height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid transparent;
+  background: var(--surface); color: var(--text); font-size: 13.5px; outline: none; width: 100%;
+}
+.b-legacy select:focus, .b-legacy input[type="text"]:focus, #rename-dlg .b-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.b-legacy .mini-btn {
+  height: 32px; padding: 0 12px; border-radius: 999px; border: 0; background: var(--surface);
+  color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.b-legacy .mini-btn:hover { background: var(--surface-3); }
+.b-legacy .mini-btn.primary { background: var(--accent); color: var(--on-accent); }
+.b-legacy .mini-btn.danger { color: var(--bad); }
+.b-legacy .mini-btn:disabled { opacity: .45; cursor: default; }
+.b-legacy .sync-row { flex-wrap: wrap; }
+.b-legacy .sync-row .mini-btn { flex: 1 1 auto; white-space: nowrap; }
+.b-legacy .hint { font-size: 12px; margin-top: 6px; }
+.b-legacy .chapter-pick-list { background: var(--surface); border-color: transparent; border-radius: 10px; }
+.b-legacy .tts-progress { background: var(--surface-3); border-radius: 6px; height: 6px; overflow: hidden; margin-top: 10px; }
+.b-legacy #prebuilt-progress-bar { background: var(--accent); height: 100%; border-radius: 6px; }
+.b-legacy .model-manager-entry { gap: 8px; align-items: center; }
+.b-legacy .check input { flex: 0 0 auto; }
+#slot-sync-adv { padding-top: 6px; max-height: none; }
+#slot-sync-adv .sync-advanced-body { padding: 0; max-height: none; overflow: visible; }
+#slot-sync-adv label.stack { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+#slot-sync-adv label.stack > input { margin-top: 6px; }
+#slot-pb-badge .badge { font-size: 11px; }
+
+/* bell popover hosts the original message center */
+#pop-bell { width: 380px; padding: 6px 6px 12px; }
+#pop-bell #info-center, #pop-bell #info-center.hidden {
+  display: flex; position: static; width: auto; max-width: none; max-height: min(62vh, 520px);
+  background: none; border: 0; box-shadow: none; border-radius: 0;
+}
+#pop-bell .info-close { display: none; }
+#pop-bell .info-head { border-bottom-color: var(--line); padding: 8px 8px 10px; flex-wrap: wrap; }
+#pop-bell .info-item { border-bottom-color: var(--line); }
+#pop-bell .mini-btn { height: 28px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--surface-2); color: var(--text); font-size: 12px; }
+#pop-bell .mini-btn.danger { color: var(--bad); }
+
+/* search box hosts the original search input and results */
+#slot-search-input input { height: 100%; border: 0; background: transparent; padding: 0; font-size: 14px; }
+#slot-search-input input:focus { box-shadow: none; }
+#slot-search-results.results { max-height: 50vh; overflow-y: auto; margin-top: 6px; }
+#slot-search-results .search-results { max-height: none; margin: 0; }
+#slot-search-results .search-item { padding: 10px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.55; }
+#slot-search-results .search-item:hover { background: var(--surface-2); }
+
+/* lifted overlays */
+.selection-read-btn { background: var(--accent); color: var(--on-accent); border: 0; font-weight: 600; box-shadow: var(--shadow); }
+.selection-read-btn:hover { background: var(--accent); filter: brightness(1.07); }
+.selection-read-btn .ico { margin-right: 6px; }
+
+/* library cards */
+#grid.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 26px 20px; }
+.book-open { all: unset; cursor: pointer; display: block; border-radius: 6px 10px 10px 6px; }
+.book-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.cover .cover-t { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.cont-main .cont-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-foot { margin-top: 28px; }
+.empty-mini { grid-column: 1 / -1; }
+#continue[hidden] { display: none; }
+
+/* rename dialog */
+#rename-dlg .b-text { margin-top: 12px; }
+
+/* B popovers */
+#pop-look .f { margin-top: 14px; }
+#pop-look .f output { font-variant-numeric: tabular-nums; }
+
+/* the original phone bottom nav never shows; B has its own */
+#bottom-nav { display: none !important; }
+
+/* tap feedback that follows each control's own rounded shape (no square Android highlight) */
+* { -webkit-tap-highlight-color: transparent; }
+.btn:active, .icon-btn:active, .rail-btn:active, .tabbar button:active, .phone-tools button:active,
+.seg button:active, .menu button:active, .book-more:active { box-shadow: inset 0 0 0 999px rgba(127, 140, 255, .18); }
+
+/* ============================================================
+   Phone
+   ============================================================ */
+@media (max-width: 760px), (max-height: 520px) {
+  #paper { top: 0; bottom: 0; left: 0; right: 0; border-radius: 0; }
+  #grid.book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 14px; }
+  #pop-bell { width: 100%; }
+  /* the original phone UI had a bookshelf search; keep it, on its own row */
+  #v-library .topbar { height: auto; flex-basis: auto; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; row-gap: 8px; }
+  #v-library .search-pill { display: flex; order: 5; width: 100%; }
+  #pop-bell #info-center, #pop-bell #info-center.hidden { max-height: 60dvh; }
+  .b-list .item-action { height: 34px; }
+  /* phones: the original sentence-tap / swipe handling stays on the page (no overlay) */
+  body.chrome-on #v-reader .stage { z-index: 0; }
+}
+
+/* small fixes */
+.badge:empty { display: none; }
+.sync-line.off { background: repeating-linear-gradient(90deg, var(--faint) 0 6px, transparent 6px 11px); }
+.speed-row { justify-content: center; margin-top: 16px; }
+
+/* utility classes with display:!important must still respect [hidden] */
+.only-phone[hidden], .only-desk[hidden], .b-win-only[hidden], .b-slot[hidden] { display: none !important; }

@@ -7,9 +7,44 @@
 <link rel="icon" type="image/x-icon" href="favicon.ico">
 <link rel="apple-touch-icon" href="favicon.png">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="b.css">
+<link rel="stylesheet" href="ui-bridge.css">
 </head>
 <body data-theme="dark">
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+
+  <symbol id="g-books" viewBox="0 0 24 24"><path d="M4 19V5a1 1 0 011-1h3a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1zM10 19V5a1 1 0 011-1h3a1 1 0 011 1v14a1 1 0 01-1 1h-3a1 1 0 01-1-1zM16.2 6.3l2.9-.8a1 1 0 011.2.7l3 11.2"/></symbol>
+  <symbol id="g-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="g-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+  <symbol id="g-headphones" viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0116 0v3"/><rect x="3" y="14" width="5" height="7" rx="2"/><rect x="16" y="14" width="5" height="7" rx="2"/></symbol>
+  <symbol id="g-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></symbol>
+  <symbol id="g-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="g-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 003.4 0"/></symbol>
+  <symbol id="g-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="g-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="g-right" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></symbol>
+  <symbol id="g-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="g-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></symbol>
+  <symbol id="g-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/></symbol>
+  <symbol id="g-prev" viewBox="0 0 24 24"><path d="M19 20L9 12l10-8zM5 19V5"/></symbol>
+  <symbol id="g-next" viewBox="0 0 24 24"><path d="M5 4l10 8-10 8zM19 5v14"/></symbol>
+  <symbol id="g-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="g-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="g-type" viewBox="0 0 24 24"><path d="M4 7V5h11v2M9.5 5v14M7 19h5M14 13v-1.5h7V13M17.5 11.5V19M16 19h3"/></symbol>
+  <symbol id="g-sync" viewBox="0 0 24 24"><path d="M21 12a9 9 0 01-15 6.7L3 16M3 12a9 9 0 0115-6.7L21 8M21 3v5h-5M3 21v-5h5"/></symbol>
+  <symbol id="g-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="g-import" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></symbol>
+  <symbol id="g-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="g-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></symbol>
+  <symbol id="g-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M12 9v11"/></symbol>
+  <symbol id="g-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="g-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+  <symbol id="g-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="g-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></symbol>
+  <symbol id="g-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+  <symbol id="g-book-open" viewBox="0 0 24 24"><path d="M2 5h6a4 4 0 014 4v11a3 3 0 00-3-3H2zM22 5h-6a4 4 0 00-4 4v11a3 3 0 013-3h7z"/></symbol>
+  <symbol id="g-sliders" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
+
 <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></symbol>
 <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v4M8 5v.6"/></symbol>
 <symbol id="i-copy" viewBox="0 0 16 16"><rect x="3" y="3" width="9" height="9" rx="1.5"/><path d="M5.5 13h7a1.5 1.5 0 001.5-1.5v-7"/></symbol>
@@ -31,7 +66,288 @@
 <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></symbol>
 <symbol id="i-jump-read" viewBox="0 0 16 16"><path d="M3 4h6M3 7h6M3 10h4"/><path d="M10.5 13.5l3-5.5-3-5.5"/></symbol>
 </svg>
+
+
 <div id="app">
+  <!-- desktop navigation rail -->
+  <nav class="rail" aria-label="主导航">
+    <div class="rail-logo" title="本地阅读器"><svg class="g"><use href="#g-book-open"/></svg></div>
+    <button class="rail-btn active" data-go="library" title="书架"><svg class="g"><use href="#g-books"/></svg><span>书架</span></button>
+    <button class="rail-btn needs-book" data-pane="toc" title="目录"><svg class="g"><use href="#g-list"/></svg><span>目录</span></button>
+    <button class="rail-btn needs-book" data-pane="marks" title="书签与阅读记录"><svg class="g"><use href="#g-bookmark"/></svg><span>书签</span></button>
+    <button class="rail-btn" data-pane="listen" title="听书"><svg class="g"><use href="#g-headphones"/></svg><span>听书</span></button>
+    <div class="rail-spacer"></div>
+    <button class="rail-btn" data-pane="settings" title="设置"><svg class="g"><use href="#g-gear"/></svg><span>设置</span></button>
+  </nav>
+
+  <!-- side pane (desktop) / bottom sheet (phone). Slots (.b-slot) receive the real legacy controls at startup. -->
+  <div class="scrim" id="scrim"></div>
+  <aside class="side" id="side" aria-label="侧边面板">
+    <div class="sheet-grabber"></div>
+
+    <section class="pane" data-pane="toc">
+      <header class="pane-head"><h2>目录</h2><span class="pane-sub" id="toc-sub"></span><button class="icon-btn pane-close" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></header>
+      <div class="pane-body"><div class="b-slot b-list" id="slot-toc"></div></div>
+    </section>
+
+    <section class="pane" data-pane="marks">
+      <header class="pane-head"><h2>书签</h2><button class="icon-btn pane-close" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></header>
+      <div class="pane-tools">
+        <div class="seg" id="marks-seg"><button class="active" data-v="bm">书签</button><button data-v="hist">阅读记录</button></div>
+      </div>
+      <div class="pane-body">
+        <div id="marks-bm">
+          <button class="btn btn-soft btn-block" id="add-bm"><svg class="g"><use href="#g-plus"/></svg>给当前位置加书签</button>
+          <div class="b-slot b-list" id="slot-bm"></div>
+        </div>
+        <div id="marks-hist" hidden>
+          <div class="hist-head"><p class="note">电脑和手机各自记录。点一条记录，可以回到当时读到的位置。</p><button class="link danger" id="hist-clear">清空</button></div>
+          <div class="b-slot b-list" id="slot-hist"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="listen">
+      <header class="pane-head"><h2>听书</h2><button class="icon-btn pane-close" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></header>
+      <div class="pane-body">
+        <div class="player">
+          <div class="b-slot" id="slot-activity"></div>
+          <div class="player-ctrl">
+            <button class="icon-btn lg" id="pl-prev" title="上一句"><svg class="g"><use href="#g-prev"/></svg></button>
+            <button class="play-fab" id="pl-play" title="播放 / 暂停（空格）"><svg class="g"><use href="#g-play"/></svg></button>
+            <button class="icon-btn lg" id="pl-next" title="下一句"><svg class="g"><use href="#g-next"/></svg></button>
+          </div>
+          <div class="player-sub"><button class="btn btn-soft sm" id="pl-stop">停止朗读</button><button class="btn btn-soft sm only-phone" id="pl-exit" title="停止朗读并清掉正文里的朗读蓝线、已读黄标和离线语音下划线">退出朗读状态</button></div>
+          <div class="field-row speed-row">
+            <div class="chips" id="speed-chips"><button data-r="0.75">0.75×</button><button data-r="1">1×</button><button data-r="1.25">1.25×</button><button data-r="1.5">1.5×</button><button data-r="2">2×</button></div>
+          </div>
+          <div class="b-slot" id="slot-speed"></div>
+          <p class="note tight">只改变播放快慢，不会重新生成语音。</p>
+        </div>
+
+        <div class="group">
+          <label class="row"><span class="row-main"><span class="row-title">读完本页就停</span><span class="row-sub">读完当前这一页后自动停止，不往下读</span></span><input type="checkbox" class="switch" id="only-ch"></label>
+        </div>
+
+        <details class="card-fold" id="offline-fold">
+          <summary><span class="fold-icon"><svg class="g"><use href="#g-download"/></svg></span><span class="row-main"><span class="row-title">离线语音 <span class="b-slot b-inline" id="slot-pb-badge"></span></span><span class="row-sub">提前生成好，听的时候不用等，手机也能离线听</span></span><svg class="g chev"><use href="#g-down"/></svg></summary>
+          <div class="fold-body b-slot b-legacy" id="slot-prebuilt"></div>
+        </details>
+
+        <details class="card-fold" id="adv-listen">
+          <summary><span class="fold-icon"><svg class="g"><use href="#g-sliders"/></svg></span><span class="row-main"><span class="row-title">高级</span><span class="row-sub">朗读方式、音色、语速、语音模型</span></span><svg class="g chev"><use href="#g-down"/></svg></summary>
+          <div class="fold-body b-slot b-legacy" id="slot-tts-settings"></div>
+        </details>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="settings">
+      <header class="pane-head"><h2>设置</h2><button class="icon-btn pane-close" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></header>
+      <div class="pane-body">
+        <h3 class="sec">阅读</h3>
+        <div class="group">
+          <div class="row"><span class="row-main"><span class="row-title">翻页方式</span></span>
+            <div class="seg sm" data-bind="mode"><button data-v="page" class="active">左右翻页</button><button data-v="scroll">上下滚动</button></div></div>
+          <label class="row"><span class="row-main"><span class="row-title">繁体显示为简体</span><span class="row-sub">重新打开书后生效</span></span><input type="checkbox" class="switch" id="b-simplified"></label>
+          <label class="row"><span class="row-main"><span class="row-title">TXT 文字编码</span><span class="row-sub">一般自动识别，出现乱码时再手动选</span></span>
+            <select class="mini-select" id="b-encoding"><option value="">自动识别</option><option value="utf-8">UTF-8</option><option value="gb18030">GB18030 / 简体</option><option value="big5">Big5 / 繁体</option><option value="utf-16le">UTF-16LE</option></select></label>
+          <button class="row" id="open-look-2"><span class="row-main"><span class="row-title">字体、字号、行距、主题</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
+        </div>
+
+        <h3 class="sec">手机与电脑同步</h3>
+        <div class="sync-card">
+          <div class="sync-devs"><span class="dev"><svg class="g"><use href="#g-laptop"/></svg>电脑</span><span class="sync-line" id="b-sync-line"><i></i></span><span class="dev"><svg class="g"><use href="#g-phone"/></svg>手机</span></div>
+          <div class="sync-state"><span class="dot" id="b-sync-dot"></span><b id="b-sync-text">未连接</b></div>
+          <p class="note tight">连同一个 Wi-Fi 就会自动连上。进度、书签和排版会自动双向同步，谁最后真正读过就以谁为准。</p>
+        </div>
+        <div class="group">
+          <label class="row"><span class="row-main"><span class="row-title">自动同步进度和书签</span></span><input type="checkbox" class="switch" id="b-auto-sync"></label>
+          <label class="row only-phone"><span class="row-main"><span class="row-title">自动下载新的离线语音</span><span class="row-sub">电脑生成好的语音自动下载到手机</span></span><input type="checkbox" class="switch" id="b-auto-dl"></label>
+          <button class="row only-phone" id="sync-now"><span class="row-main"><span class="row-title">立即同步</span><span class="row-sub">只同步进度、书签、已读标记和书名，不传书和音频</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
+          <button class="row" id="remote-row"><span class="row-main"><span class="row-title">电脑上的书</span><span class="row-sub">下载到这台设备，或直接打开</span></span><span class="row-val" id="b-remote-count"></span><svg class="g chev"><use href="#g-right"/></svg></button>
+          <div class="b-slot b-list inset" id="slot-remote" hidden></div>
+          <details class="row-fold" id="b-sync-adv">
+            <summary class="row"><span class="row-main"><span class="row-title">连接设置</span><span class="row-sub">连不上时再手动填地址</span></span><svg class="g chev"><use href="#g-down"/></svg></summary>
+            <div class="fold-body b-slot b-legacy" id="slot-sync-adv"></div>
+          </details>
+        </div>
+
+        <h3 class="sec">通知</h3>
+        <div class="group">
+          <button class="row" id="open-muted"><span class="row-main"><span class="row-title">已静音的通知</span><span class="row-sub">在通知里点「屏蔽」的提示会列在这里，可以随时解除</span></span><span class="row-val" id="b-muted-count"></span><svg class="g chev"><use href="#g-right"/></svg></button>
+        </div>
+
+        <h3 class="sec b-win-only" hidden>性能</h3>
+        <div class="group b-win-only" hidden>
+          <label class="row"><span class="row-main"><span class="row-title">空闲时自动释放显存</span><span class="row-sub">GPT 音色空闲 10 分钟自动退出、回收显存，下次朗读自动重新加载；取消勾选则一直常驻</span></span><input type="checkbox" class="switch" id="b-vram"></label>
+        </div>
+
+        <h3 class="sec">关于</h3>
+        <div class="group">
+          <div class="row"><span class="row-main"><span class="row-title">本地阅读器</span><span class="row-sub" id="b-version">书和语音都只存在你的设备上</span></span></div>
+          <button class="row only-phone" id="check-update"><span class="row-main"><span class="row-title">检查更新</span><span class="row-sub">同时检测 GitHub 和电脑上的新版本</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
+          <button class="row" id="restart"><span class="row-main"><span class="row-title">重启应用</span><span class="row-sub">书架、进度和设置都会保留</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
+        </div>
+      </div>
+    </section>
+  </aside>
+
+  <main class="main">
+    <!-- ===== Library ===== -->
+    <section class="view" id="v-library">
+      <header class="topbar">
+        <h1 class="top-title">书架</h1>
+        <div class="search-pill"><svg class="g"><use href="#g-search"/></svg><input id="lib-search" type="search" placeholder="搜索书名" autocomplete="off"></div>
+        <div class="top-spacer"></div>
+        <button class="icon-btn bell-btn" title="通知"><svg class="g"><use href="#g-bell"/></svg><i class="badge-dot" hidden></i></button>
+        <button class="btn btn-primary" id="import" title="导入 TXT / EPUB / PDF / MOBI / AZW3"><svg class="g"><use href="#g-import"/></svg><span class="hide-sm">导入书籍</span></button>
+      </header>
+      <div class="lib-scroll">
+        <div id="lib-has">
+          <div class="continue" id="continue">
+            <div class="cover lg" id="cont-cover"><div class="cover-t" id="cont-cover-t"></div></div>
+            <div class="cont-main">
+              <div class="eyebrow">继续阅读</div>
+              <div class="cont-title" id="cont-title"></div>
+              <div class="cont-sub" id="cont-sub"></div>
+              <div class="bar" id="cont-bar-wrap"><i id="cont-bar"></i></div>
+              <div class="btn-row">
+                <button class="btn btn-primary" id="cont-read"><svg class="g"><use href="#g-book-open"/></svg>接着读</button>
+                <button class="btn btn-soft" id="cont-listen"><svg class="g"><use href="#g-headphones"/></svg>接着听</button>
+              </div>
+            </div>
+          </div>
+          <div class="lib-head"><h2>全部书籍 <span class="count" id="lib-count"></span></h2>
+            <div class="seg sm" id="lib-sort"><button class="active" data-v="recent">默认顺序</button><button data-v="name">书名</button></div></div>
+          <div class="grid book-grid" id="grid"></div>
+          <p class="note lib-foot">支持 TXT / EPUB / PDF / MOBI / AZW3。书籍保存在本机，离线可读。</p>
+        </div>
+        <div id="lib-empty" class="welcome" hidden>
+          <div class="welcome-art"><svg class="g"><use href="#g-book-open"/></svg></div>
+          <h2>欢迎使用本地阅读器</h2>
+          <p class="muted">书和语音都只保存在你的设备上，不需要登录。三步就能开始：</p>
+          <ol class="steps">
+            <li><b>1</b><div><strong>导入一本书</strong><span id="step1-text">支持 TXT、EPUB、PDF、MOBI、AZW3。</span></div></li>
+            <li><b>2</b><div><strong>点封面开始阅读</strong><span id="step2-text">点页面两侧的箭头、滚轮或键盘 ← → 翻页。</span></div></li>
+            <li><b>3</b><div><strong>想听书就点 <svg class="g inline"><use href="#g-headphones"/></svg></strong><span>手机和电脑连同一个 Wi-Fi，进度会自动同步。</span></div></li>
+          </ol>
+          <div class="btn-row center">
+            <button class="btn btn-primary lg" id="import-2"><svg class="g"><use href="#g-import"/></svg>导入第一本书</button>
+            <button class="btn btn-soft lg" id="from-pc"><svg class="g"><use href="#g-laptop"/></svg>从电脑获取书</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Reader ===== -->
+    <section class="view" id="v-reader" hidden>
+      <header class="topbar reader-top">
+        <button class="icon-btn" id="back" title="返回书架"><svg class="g"><use href="#g-back"/></svg></button>
+        <div class="rt-title"><div class="rt-book" id="rt-book"></div><div class="rt-ch" id="rt-ch"></div></div>
+        <div class="top-spacer"></div>
+        <button class="icon-btn" id="r-search" title="在书中搜索"><svg class="g"><use href="#g-search"/></svg></button>
+        <button class="icon-btn" id="r-look" title="外观：主题、字体、字号、行距"><svg class="g"><use href="#g-type"/></svg></button>
+        <button class="icon-btn hide-phone" id="r-listen" title="听书"><svg class="g"><use href="#g-headphones"/></svg></button>
+        <button class="icon-btn bell-btn" title="通知"><svg class="g"><use href="#g-bell"/></svg><i class="badge-dot" hidden></i></button>
+        <button class="icon-btn" id="r-more" title="更多：书签、复制、识别书名"><svg class="g"><use href="#g-more"/></svg></button>
+      </header>
+      <div class="stage" id="stage">
+        <div class="paper" id="paper">
+          <div id="viewport"><div id="content"></div>
+            <div id="custom-scrollbar" aria-hidden="true"><div class="thumb"></div></div>
+          </div>
+        </div>
+        <button class="edge edge-l" id="edge-l" title="上一页（←）"><svg class="g"><use href="#g-back"/></svg></button>
+        <button class="edge edge-r" id="edge-r" title="下一页（→）"><svg class="g"><use href="#g-right"/></svg></button>
+      </div>
+      <footer class="bottombar">
+        <div class="prog">
+          <button class="icon-btn sm" id="ch-prev" title="上一章"><svg class="g"><use href="#g-back"/></svg></button>
+          <input type="range" id="prog" min="0" max="100" value="0" title="拖动跳到对应章节">
+          <button class="icon-btn sm" id="ch-next" title="下一章"><svg class="g"><use href="#g-right"/></svg></button>
+          <span class="prog-label" id="prog-label"></span>
+        </div>
+        <div class="phone-tools">
+          <button data-pane="toc"><svg class="g"><use href="#g-list"/></svg>目录</button>
+          <button data-pane="listen"><svg class="g"><use href="#g-headphones"/></svg>听书</button>
+          <button id="p-look"><svg class="g"><use href="#g-type"/></svg>外观</button>
+          <button data-pane="marks"><svg class="g"><use href="#g-bookmark"/></svg>书签</button>
+          <button data-pane="settings"><svg class="g"><use href="#g-gear"/></svg>设置</button>
+        </div>
+      </footer>
+      <div class="mini" id="mini" hidden>
+        <button class="mini-play" id="mini-play" title="播放 / 暂停"><svg class="g"><use href="#g-pause"/></svg></button>
+        <div class="mini-text"><span class="mini-voice" id="mini-voice"></span><span id="mini-line"></span></div>
+        <button class="icon-btn sm" id="mini-open" title="展开听书"><svg class="g"><use href="#g-headphones"/></svg></button>
+      </div>
+    </section>
+  </main>
+
+  <!-- phone tab bar (library level) -->
+  <nav class="tabbar" id="tabbar">
+    <button class="active" data-tab="library"><svg class="g"><use href="#g-books"/></svg>书架</button>
+    <button data-tab="listen"><svg class="g"><use href="#g-headphones"/></svg>听书</button>
+    <button data-tab="settings"><svg class="g"><use href="#g-gear"/></svg>设置</button>
+  </nav>
+
+  <!-- popovers -->
+  <div class="pop" id="pop-look" hidden>
+    <div class="pop-head"><b>外观</b><button class="link" id="look-reset">恢复默认</button></div>
+    <div class="themes" id="themes">
+      <button data-t="light" class="th th-light"><span>Aa</span>浅色</button>
+      <button data-t="sepia" class="th th-sepia"><span>Aa</span>护眼</button>
+      <button data-t="dark" class="th th-dark"><span>Aa</span>深色</button>
+    </div>
+    <div class="stepper-row">
+      <span class="field-label">字号</span>
+      <div class="stepper"><button id="fs-dn" title="字号减小">A<sup>−</sup></button><output id="fs-o">18</output><button id="fs-up" class="big" title="字号增大">A<sup>+</sup></button></div>
+    </div>
+    <div class="field-row"><span class="field-label">字体</span>
+      <div class="seg sm" id="font-seg"><button data-v="system" class="active">默认</button><button data-v="serif">宋体</button><button data-v="sans">黑体</button><button data-v="kai">楷体</button></div></div>
+    <div class="field-row"><span class="field-label">翻页</span>
+      <div class="seg sm" data-bind="mode"><button data-v="page" class="active">左右翻页</button><button data-v="scroll">上下滚动</button></div></div>
+    <label class="f">行距 <output id="ln-o">30</output><input type="range" min="14" max="40" step="1" id="ln"></label>
+    <label class="f">段落间距 <output id="pg-o">10</output><input type="range" min="0" max="28" step="1" id="pg"></label>
+    <label class="f">页面边距 <output id="mg-o">36</output><input type="range" min="8" max="80" step="2" id="mg"></label>
+  </div>
+
+  <div class="pop" id="pop-bell" hidden>
+    <div class="b-slot" id="slot-bell"></div>
+    <p class="note tight center">提示只会出现在这里，不会弹出来打断阅读。</p>
+  </div>
+
+  <div class="pop menu" id="pop-more" hidden>
+    <button id="m-bm"><svg class="g"><use href="#g-bookmark"/></svg>给当前位置加书签</button>
+    <button id="m-copy-p"><svg class="g"><use href="#g-copy"/></svg>复制本屏</button>
+    <button id="m-copy-c"><svg class="g"><use href="#g-copy"/></svg>复制本章</button>
+    <button id="m-fit" class="b-win-only" hidden><svg class="g"><use href="#g-window"/></svg>贴合窗口（上贴屏幕、下贴任务栏、宽 45%）</button>
+    <hr>
+    <button id="m-detect"><svg class="g"><use href="#g-sparkle"/></svg>重新识别书名</button>
+  </div>
+
+  <div class="pop menu" id="pop-card" hidden>
+    <button data-a="open"><svg class="g"><use href="#g-book-open"/></svg>打开</button>
+    <button data-a="detect"><svg class="g"><use href="#g-sparkle"/></svg>自动识别书名</button>
+    <button data-a="rename"><svg class="g"><use href="#g-type"/></svg>改名</button>
+    <hr>
+    <button data-a="del" class="danger"><svg class="g"><use href="#g-x"/></svg>从书架删除</button>
+  </div>
+
+  <div class="searchbox" id="searchbox" hidden>
+    <div class="search-pill big"><svg class="g"><use href="#g-search"/></svg><span class="b-slot b-grow" id="slot-search-input"></span><button class="icon-btn sm" id="search-x" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></div>
+    <div class="b-slot results" id="slot-search-results"></div>
+  </div>
+
+  <div class="dialog" id="rename-dlg" hidden><div class="dialog-card">
+    <h3>改名</h3>
+    <p class="muted">只改书架上显示的名字，阅读进度和离线语音不受影响，另一端也会同步。</p>
+    <input type="text" id="rename-input" class="b-text" autocomplete="off">
+    <div class="btn-row end"><button class="btn btn-soft" id="rename-cancel">取消</button><button class="btn btn-primary" id="rename-ok">保存</button></div>
+  </div></div>
+</div>
+
+<div id="legacy-ui" hidden>
+
   <header id="toolbar">
     <button class="icon-btn" id="btn-sidebar" title="显示/隐藏侧栏"><svg class="ico" aria-hidden="true"><use href="#i-menu"/></svg></button>
     <div class="book-title" id="book-title">未打开书籍</div>
@@ -55,9 +371,9 @@
 
   <div id="info-center" class="info-center hidden">
     <div class="info-head">
-      <span>消息记录</span>
+      <span>通知</span>
       <span class="info-actions">
-        <button class="mini-btn" id="btn-info-blocks">屏蔽管理</button>
+        <button class="mini-btn" id="btn-info-blocks">已静音的通知</button>
         <button class="mini-btn" id="btn-info-copy-all">全部复制</button>
         <button class="mini-btn" id="btn-info-clear">清空</button>
         <button class="info-close" id="btn-info-close" title="关闭">×</button>
@@ -91,9 +407,9 @@
         <button class="tab" data-panel="toc">目录</button>
         <button class="tab" data-panel="bookmarks">书签</button>
         <button class="tab" data-panel="history">历史</button>
-        <button class="tab" data-panel="ai">AI朗读</button>
-        <button class="tab" data-panel="sync">同步</button>
-        <button class="tab" data-panel="general">通用设置</button>
+        <button class="tab" data-panel="ai">听书</button>
+        <button class="tab" data-panel="sync">双端同步</button>
+        <button class="tab" data-panel="general">设置</button>
       </nav>
 
       <section class="panel active" data-panel="library">
@@ -144,13 +460,13 @@
             <button class="ctrl-btn" id="tts-prev" title="跳到上一句并朗读">⏮ 上一句</button>
             <button class="ctrl-btn" id="tts-next" title="跳到下一句并朗读">下一句 ⏭</button>
           </div>
-          <label class="check auto-sync-toggle tts-scope-toggle" for="set-only-chapter"><input type="checkbox" id="set-only-chapter"><span>仅朗读本页</span></label>
+          <label class="check auto-sync-toggle tts-scope-toggle" for="set-only-chapter"><input type="checkbox" id="set-only-chapter"><span>读完本页就停</span></label>
           <div class="speed-control desktop-speed-row" title="只改变播放速度，不重合成、不改音色">
-            <div class="speed-control-head"><span>播放加速</span><span id="playback-rate-val" class="val">1.0x</span></div>
+            <div class="speed-control-head"><span>播放速度</span><span id="playback-rate-val" class="val">1.0x</span></div>
             <span class="rate-slider"><input type="range" id="playback-rate" min="0" max="100" step="1" title="中间 1x，左 0.5x、右 3x，对数刻度；右键回到 1x"></span>
           </div>
           <div class="speed-control mobile-speed-row mobile-only" title="只改变播放速度，不重合成、不改音色">
-            <div class="speed-control-head"><span>播放加速（倍速）</span><span id="mobile-playback-rate-val" class="val">1.0x</span></div>
+            <div class="speed-control-head"><span>播放速度</span><span id="mobile-playback-rate-val" class="val">1.0x</span></div>
             <span class="rate-slider"><input type="range" id="mobile-playback-rate" min="0" max="100" step="1" title="中间 1x，左 0.5x、右 3x，对数刻度；双击回到 1x"></span>
           </div>
           </div>
@@ -160,7 +476,7 @@
         <div class="ai-scroll-body">
         <!-- 朗读进度条已移除（用户不需要）：JS 里对 #tts-progress-bar 的写入均做了空值保护 -->
         <details class="prebuilt-block" id="prebuilt-details">
-          <summary class="fold-summary"><span class="desktop-label">预合成</span><span class="mobile-label">预合成</span><span id="prebuilt-mini-status" class="badge" title="预合成状态：已完成表示本书音频已全部生成，手机端可直接下载播放"></span></summary>
+          <summary class="fold-summary"><span class="desktop-label">离线语音</span><span class="mobile-label">离线语音</span><span id="prebuilt-mini-status" class="badge" title="预合成状态：已完成表示本书音频已全部生成，手机端可直接下载播放"></span></summary>
           <div class="details-body">
           <div class="chapter-picker">
             <div class="chapter-picker-head">
@@ -244,7 +560,7 @@
             <label id="row-set-rate">语速 <span id="set-rate-val" class="val"></span><input type="range" id="set-rate" min="50" max="200" step="5"><span id="set-rate-cap" class="cap-hint"></span></label>
             <label id="row-set-pitch">音调 <span id="set-pitch-val" class="val"></span><input type="range" id="set-pitch" min="50" max="150" step="5"><span id="set-pitch-cap" class="cap-hint"></span></label>
             <div class="unread-after-row">
-              <button class="mini-btn" id="btn-unread-after" title="以鼠标框选的句子为界（没框选才用当前朗读句），把它之后的所有句子清成未读；两部设备一起生效">选中句之后设为未读</button>
+              <button class="mini-btn" id="btn-unread-after" title="以鼠标框选的句子为界（没框选才用当前朗读句），把它之后的所有句子清成未读；两部设备一起生效">从选中的句子起，标记为未听</button>
               <span class="hint">从当前朗读句之后重新开始听：后面的句子不再显示已读黄标，重新读过的句子会再标上。</span>
             </div>
             <label class="stack server-only">
@@ -266,7 +582,7 @@
       </section>
 
       <section class="panel" data-panel="sync">
-        <div class="panel-head"><span>双端同步</span><span id="sync-status" class="badge">未连接</span></div>
+        <div class="panel-head"><span>手机与电脑同步</span><span id="sync-status" class="badge">未连接</span></div>
         <label class="check auto-sync-toggle"><input type="checkbox" id="set-auto-sync" checked><span>自动同步进度与书签</span></label>
         <div class="sync-row mobile-only">
           <button class="mini-btn" id="btn-sync-now">立即同步</button>
@@ -320,18 +636,8 @@
         <button class="nav-btn" id="btn-next-page">下一页 ›</button>
         <button class="nav-btn" id="btn-next-chapter">下一章 ▶</button>
       </div>
-      <div id="viewport">
-        <div id="content"></div>
-        <div id="custom-scrollbar" aria-hidden="true"><div class="thumb"></div></div>
-        <div id="empty-state">
-          <div class="empty-icon"><svg class="ico-lg" aria-hidden="true"><use href="#i-book"/></svg></div>
-          <div>从书架选择一本书，或点击「导入」添加 TXT / EPUB / PDF</div>
-        </div>
-      </div>
-      <div id="reader-footer">
-        <span id="footer-left"></span>
-        <span id="footer-right"></span>
-      </div>
+      <div id="empty-state"><div class="empty-icon">📖</div><div>从书架选择一本书开始阅读</div></div>
+      <div id="reader-footer"><span id="footer-left"></span><span id="footer-right"></span></div>
     </main>
   </div>
   <button id="selection-read-btn" class="selection-read-btn"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg>从这里朗读</button>
@@ -416,8 +722,8 @@
   <div id="more-sheet" class="more-sheet hidden">
     <button data-panel="bookmarks"><span><svg class="ico" aria-hidden="true"><use href="#i-bookmark"/></svg></span>书签</button>
     <button data-panel="history"><span><svg class="ico" aria-hidden="true"><use href="#i-history"/></svg></span>历史</button>
-    <button data-panel="general"><span><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg></span>通用设置</button>
-    <button data-panel="sync"><span><svg class="ico" aria-hidden="true"><use href="#i-sync"/></svg></span>同步</button>
+    <button data-panel="general"><span><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg></span>设置</button>
+    <button data-panel="sync"><span><svg class="ico" aria-hidden="true"><use href="#i-sync"/></svg></span>双端同步</button>
     <button id="btn-app-update" class="mobile-only"><span><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg></span>检查更新</button>
   </div>
 
@@ -496,6 +802,8 @@
 <script src="js/adapters.js"></script>
 <script src="js/booktitle.js"></script>
 <script src="js/sync.js"></script>
+<script src="ui-bridge.js"></script>
 <script src="js/app.js"></script>
+<script src="ui-bridge-after.js"></script>
 </body>
 </html>

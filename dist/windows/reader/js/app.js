@@ -4,7 +4,7 @@
   // 窗口外一律按「最后真实操作时间」判断谁赢，不再额外偏袒本机。
   const appBootAt = Date.now();
   // 版本号与 android/app/build.gradle 保持一致，通用设置末尾直接显示。
-  const APP_VERSION = { code: 286, name: '3.178' };
+  const APP_VERSION = { code: 287, name: '3.179' };
   const $ = selector => document.querySelector(selector);
   const $$ = selector => Array.from(document.querySelectorAll(selector));
 
@@ -1226,6 +1226,7 @@
     books.forEach(book => {
       const item = document.createElement('div');
       item.className = 'list-item' + (currentBook && currentBook.id === book.id ? ' active' : '');
+      item.dataset.bookId = book.id; // B UI bridge maps cards back to legacy items by id
       item.innerHTML = '<div class="item-main"><div class="item-title"></div><div class="item-sub"></div></div>';
       item.querySelector('.item-title').textContent = book.name;
       item.querySelector('.item-sub').textContent = book.type.toUpperCase() + ' · ' + formatSize(book.size);

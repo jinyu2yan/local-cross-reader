@@ -1,0 +1,697 @@
+/* B UI bridge (loaded before app.js).
+ *
+ * The visible interface is the B layout in #app. All reading/TTS/sync logic still lives in
+ * app.js and works on the original controls. Instead of cloning those controls (clones lose
+ * their event handlers), this bridge MOVES the real original elements into slots of the B
+ * panes at startup, and binds the few B-only controls (switches, segmented buttons, sliders)
+ * two-way to the original inputs. Whatever app.js renders keeps working because the elements,
+ * ids and handlers are the originals.
+ *
+ * Phase 1 (this file, before app.js): move elements into slots, wire B controls.
+ * Phase 2 (ui-bridge-after.js -> window.bInit, after app.js): initial sync + observers.
+ */
+(function () {
+  'use strict';
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const body = document.body;
+
+  // Phone LAYOUT (bottom sheets, immersive page): CSS media query only.
+  function isPhone() {
+    return !!(window.matchMedia && (matchMedia('(max-width: 760px)').matches || matchMedia('(max-height: 520px)').matches));
+  }
+  // app.js's own notion of "mobile" (also true on wide Android tablets): drives its phone state.
+  function legacyMobile() { return !!window.AndroidTTS || isPhone(); }
+  // Touch tap zones on the page: phone layout or any Android device.
+  function tapZones() { return !!window.AndroidTTS || isPhone(); }
+  // Real click (opens file pickers, runs onclick + listeners).
+  function press(el) { if (el && !el.disabled) el.click(); }
+  function emit(el, type) { if (el) el.dispatchEvent(new Event(type, { bubbles: true })); }
+  function setChecked(el, on) { if (el && el.checked !== !!on) { el.checked = !!on; emit(el, 'change'); } }
+  function setValue(el, v, type) {
+    if (!el) return;
+    if (String(el.value) !== String(v)) el.value = v;
+    emit(el, type || 'change');
+  }
+  function legacyItemById(id) {
+    return id ? $('#book-list .list-item[data-book-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]') : null;
+  }
+  function itemAction(item, text) {
+    return item ? $$('.item-action', item).find(b => (b.textContent || '').trim() === text) : null;
+  }
+  function currentBookId() {
+    try { return window.readerCurrentBookId ? window.readerCurrentBookId() : null; } catch (e) { return null; }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 1a: move the real original controls into the B panes
+  // ---------------------------------------------------------------------------
+  function adopt(slotId, nodes) {
+    const slot = document.getElementById(slotId);
+    if (!slot) return;
+    (Array.isArray(nodes) ? nodes : [nodes]).forEach(n => { if (n) slot.appendChild(n); });
+  }
+  function adoptAll() {
+    adopt('slot-activity', [$('#ai-activity-bar'), $('#ai-current-detail')]);
+    adopt('slot-speed', [$('#tts-control-fold .desktop-speed-row'), $('#tts-control-fold .mobile-speed-row')]);
+    adopt('slot-pb-badge', $('#prebuilt-mini-status'));
+    adopt('slot-prebuilt', $('#prebuilt-details > .details-body'));
+    adopt('slot-tts-settings', $('details.tts-settings > .details-body'));
+    adopt('slot-toc', $('#toc-list'));
+    adopt('slot-bm', $('#bookmark-list'));
+    adopt('slot-hist', $('#history-list'));
+    adopt('slot-remote', $('#remote-list'));
+    adopt('slot-sync-adv', $('#legacy-ui .sync-advanced-body'));
+    adopt('slot-search-input', $('#inbook-search'));
+    adopt('slot-search-results', $('#search-results'));
+    adopt('slot-bell', $('#info-center'));
+    // Overlays that must be visible on their own (they were inside the hidden legacy tree).
+    const app = $('#app');
+    ['#update-dialog', '#model-manager-overlay', '#selection-read-btn'].forEach(sel => {
+      const el = $(sel);
+      if (el && app && el.parentElement !== app) app.appendChild(el);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Views (library / reader) and panes
+  // ---------------------------------------------------------------------------
+  // app.js re-paginates on window 'resize' (debounced, keeps the reading anchor). Panes change the
+  // page area without a window resize, so watch #viewport and forward only real size changes that
+  // the window itself did not cause. Showing/hiding views never changes its size (it stays laid out).
+  function watchViewportSize() {
+    const vp = $('#viewport');
+    if (!vp || !window.ResizeObserver) return;
+    let last = { w: vp.clientWidth, h: vp.clientHeight, ww: window.innerWidth, wh: window.innerHeight };
+    let timer = null;
+    new ResizeObserver(() => {
+      const now = { w: vp.clientWidth, h: vp.clientHeight, ww: window.innerWidth, wh: window.innerHeight };
+      const changed = now.w !== last.w || now.h !== last.h;
+      const byWindow = now.ww !== last.ww || now.wh !== last.wh;
+      last = now;
+      if (!changed || byWindow || !now.w || !now.h) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => window.dispatchEvent(new Event('resize')), 120);
+    }).observe(vp);
+  }
+  function legacyMobileShow(name) {
+    // Drives app.js's own phone state (dataset.mobileView / panel) through its bottom nav.
+    if (!legacyMobile()) return;
+    if (name === 'reader' && body.dataset.mobileView === 'reader') return; // a 2nd tap would exit read-aloud mode
+    press($('#bottom-nav button[data-panel="' + name + '"]'));
+  }
+  // silent: only switch the B view (startup) - do not drive app.js's navigation, which would
+  // run the bookshelf's on-demand sync ahead of app.js's own protected startup sync.
+  function setView(name, silent) {
+    body.dataset.view = name;
+    $('#v-library').hidden = name !== 'library';
+    $('#v-reader').hidden = name !== 'reader';
+    body.classList.remove('chrome-on');
+    if (isPhone()) closePane(true);
+    if (!silent) legacyMobileShow(name === 'reader' ? 'reader' : 'library');
+    if (name !== 'reader') mirrorLibrary();
+    $$('.rail-btn').forEach(b => b.classList.toggle('active', !body.classList.contains('pane-open') && b.dataset.go === 'library' && name === 'library'));
+    $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === 'library'));
+    updateMini();
+  }
+
+  const LEGACY_PANEL = { toc: 'toc', marks: 'bookmarks', listen: 'ai', settings: 'sync' };
+  function openPane(pane, sub) {
+    if (!pane) return;
+    if (pane === body.dataset.pane && !isPhone() && !sub) { closePane(); return; }
+    closePops();
+    body.dataset.pane = pane;
+    body.classList.add('pane-open');
+    $$('.pane').forEach(p => p.classList.toggle('active', p.dataset.pane === pane));
+    $$('.rail-btn').forEach(b => b.classList.toggle('active', b.dataset.pane === pane));
+    $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === pane));
+    let legacy = LEGACY_PANEL[pane];
+    if (pane === 'marks') {
+      const v = sub || 'bm';
+      $$('#marks-seg button').forEach(x => x.classList.toggle('active', x.dataset.v === v));
+      $('#marks-bm').hidden = v !== 'bm';
+      $('#marks-hist').hidden = v !== 'hist';
+      legacy = v === 'hist' ? 'history' : 'bookmarks';
+    }
+    // Let app.js render/refresh that panel (toc, history, remote list, voices, prebuilt state ...).
+    press($('#side-tabs .tab[data-panel="' + legacy + '"]'));
+    if (legacyMobile()) body.dataset.mobileView = 'panel';
+    if (pane === 'listen') listenUsed = true;
+    if (pane === 'settings') refreshSettingsPane();
+    if (pane === 'toc') setTimeout(() => { const a = $('#toc-list .list-item.active'); if (a) a.scrollIntoView({ block: 'center' }); }, 60);
+    syncControls();
+    updateMini();
+  }
+  let listenUsed = false;
+  function closePane(silent) {
+    const was = body.dataset.pane;
+    body.classList.remove('pane-open');
+    delete body.dataset.pane;
+    $$('.pane').forEach(p => p.classList.remove('active'));
+    $$('.rail-btn').forEach(b => b.classList.toggle('active', b.dataset.go === 'library' && body.dataset.view === 'library'));
+    $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === 'library'));
+    if (!silent && was) {
+      // keep app.js's phone state consistent with what is on screen (finding: stale panel 'ai')
+      if (legacyMobile()) legacyMobileShow(body.dataset.view === 'reader' ? 'reader' : 'library');
+      // desktop: read marks and the "read from here" button belong to read-aloud; once the listen pane was used,
+      // closing another pane goes back to it instead of leaving e.g. the toc panel selected
+      else if (listenUsed && was !== 'listen' && body.dataset.panel !== 'ai') press($('#side-tabs .tab[data-panel="ai"]'));
+    }
+    updateMini();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Popovers
+  // ---------------------------------------------------------------------------
+  function openPop(sel, anchor) {
+    const p = $(sel);
+    if (!p) return;
+    const wasOpen = !p.hidden;
+    closePops();
+    if (wasOpen) return;
+    if (isPhone() && !p.classList.contains('menu')) closePane();
+    p.hidden = false;
+    if (!anchor || !anchor.getBoundingClientRect || (isPhone() && !p.classList.contains('menu'))) return;
+    const r = anchor.getBoundingClientRect();
+    const w = p.offsetWidth, h = p.offsetHeight;
+    const left = Math.min(window.innerWidth - w - 10, Math.max(10, r.right - w));
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - 10) top = Math.max(10, r.top - h - 8);
+    p.style.left = left + 'px';
+    p.style.top = top + 'px';
+  }
+  function closePops() { $$('.pop').forEach(p => { p.hidden = true; }); }
+
+  function openBell(anchor, blocks) {
+    openPop('#pop-bell', anchor);
+    if ($('#pop-bell').hidden) return;
+    const ic = $('#info-center');
+    // app.js marks messages read and re-renders when its own button opens the center.
+    if (ic && ic.classList.contains('hidden')) press($('#btn-info'));
+    setTimeout(() => {
+      if (blocks) press($('#btn-info-blocks'));
+      else { const bv = $('#info-blocks-view'); if (bv && !bv.classList.contains('hidden')) press($('#btn-blocks-back')); }
+      mirrorStatus();
+    }, 0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Library
+  // ---------------------------------------------------------------------------
+  function hue(name) { let h = 0; for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360; return h; }
+  function coverBg(name) { const h = hue(name); return 'linear-gradient(150deg, hsl(' + h + ' 46% 46%), hsl(' + ((h + 42) % 360) + ' 44% 23%))'; }
+  let sortMode = 'recent';
+  let cardBookId = null;
+  function legacyBooks() {
+    return $$('#book-list .list-item').map(item => {
+      const t = $('.item-title', item), sub = $('.item-sub', item);
+      const meta = sub ? sub.textContent || '' : '';
+      return {
+        item, id: item.dataset.bookId || '',
+        name: t ? t.textContent || '' : '',
+        type: (meta.split(' · ')[0] || '').toUpperCase(),
+        size: meta.split(' · ').slice(1).join(' · '),
+        active: item.classList.contains('active')
+      };
+    });
+  }
+  function mirrorLibrary() {
+    const grid = $('#grid');
+    if (!grid) return;
+    let books = legacyBooks();
+    const filtering = !!($('#lib-search') && $('#lib-search').value.trim());
+    const hasAny = books.length > 0 || filtering;
+    $('#lib-has').hidden = !hasAny;
+    $('#lib-empty').hidden = hasAny;
+    if (sortMode === 'name') books = books.slice().sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    $('#lib-count').textContent = books.length ? String(books.length) : '';
+    grid.innerHTML = '';
+    if (!books.length) {
+      const hint = $('#book-list .hint');
+      const d = document.createElement('div');
+      d.className = 'empty-mini';
+      d.textContent = hint ? hint.textContent : '没有找到匹配的书籍。';
+      grid.appendChild(d);
+    }
+    books.forEach(b => {
+      const card = document.createElement('div');
+      card.className = 'book' + (b.active ? ' current' : '');
+      card.innerHTML = '<button class="book-open" type="button"><div class="cover"><div class="cover-t"></div><span class="cover-type"></span></div></button>' +
+        '<div class="book-meta"><span class="book-name"></span><span class="book-prog"></span></div>' +
+        '<button class="book-more" type="button" title="更多操作：识别书名、改名、删除"><svg class="g"><use href="#g-more"/></svg></button>';
+      $('.cover', card).style.background = coverBg(b.name);
+      $('.cover-t', card).textContent = b.name;
+      $('.cover-type', card).textContent = b.type || 'BOOK';
+      $('.book-name', card).textContent = b.name;
+      $('.book-name', card).title = b.name;
+      $('.book-prog', card).textContent = b.active ? '正在读' : b.size;
+      if (b.active) $('.book-prog', card).classList.add('new');
+      $('.book-open', card).addEventListener('click', () => openBookAndRead(b.id));
+      $('.book-more', card).addEventListener('click', e => { e.stopPropagation(); cardBookId = b.id; openPop('#pop-card', e.currentTarget); });
+      grid.appendChild(card);
+    });
+    mirrorContinue();
+  }
+  function mirrorContinue() {
+    const box = $('#continue');
+    if (!box) return;
+    const books = legacyBooks();
+    let last = null;
+    try { last = localStorage.getItem('reader.lastBookId'); } catch (e) { /* ignore */ }
+    const cur = books.find(b => b.active) || books.find(b => b.id === last);
+    box.hidden = !cur;
+    if (!cur) return;
+    box.dataset.bookId = cur.id;
+    $('#cont-title').textContent = cur.name;
+    $('#cont-cover').style.background = coverBg(cur.name);
+    $('#cont-cover-t').textContent = cur.name;
+    const isOpen = cur.id === currentBookId();
+    const loc = ($('#location-label') && $('#location-label').textContent) || '';
+    $('#cont-sub').textContent = isOpen && /第/.test(loc) ? '读到 ' + loc : cur.type + (cur.size ? ' · ' + cur.size : '');
+    const items = $$('#toc-list .list-item[data-ch]');
+    const ai = items.findIndex(x => x.classList.contains('active'));
+    const show = isOpen && items.length > 1 && ai >= 0;
+    $('#cont-bar-wrap').hidden = !show;
+    if (show) $('#cont-bar').style.width = Math.round((ai + 1) / items.length * 100) + '%';
+  }
+  function openBookAndRead(id) {
+    if (!id) return;
+    if (id !== currentBookId()) press(legacyItemById(id));
+    setView('reader');
+  }
+
+  let renameId = null;
+  function startRename(id) {
+    const item = legacyItemById(id);
+    if (!item) return;
+    renameId = id;
+    const t = $('.item-title', item);
+    $('#rename-input').value = t ? t.textContent : '';
+    $('#rename-dlg').hidden = false;
+    setTimeout(() => { const i = $('#rename-input'); i.focus(); i.select(); }, 30);
+  }
+  function finishRename(save) {
+    $('#rename-dlg').hidden = true;
+    const id = renameId; renameId = null;
+    if (!save || !id) return;
+    const value = $('#rename-input').value.trim();
+    const item = legacyItemById(id);
+    const btn = itemAction(item, '改名');
+    if (!value || !btn) return;
+    // Reuse app.js's inline rename: it swaps the title for an input and saves on Enter.
+    press(btn);
+    const input = $('.book-title-input', item);
+    if (!input) return;
+    input.value = value;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Status mirrors (original DOM -> B)
+  // ---------------------------------------------------------------------------
+  function text(sel) { const el = $(sel); return el ? (el.textContent || '').trim() : ''; }
+  function isWinShell() { const f = $('#btn-fit-window'); return !!(f && f.classList.contains('win-visible')); }
+  function mirrorStatus() {
+    const title = text('#book-title');
+    const hasBook = !!currentBookId();
+    $('#rt-book').textContent = hasBook ? title : '';
+    const loc = text('#location-label');
+    const parts = loc.split(' · ');
+    $('#rt-ch').textContent = hasBook ? parts[0] || '' : '';
+    $('#prog-label').textContent = hasBook ? (parts.length > 1 ? parts.slice(1).join(' · ') : '') : '';
+    $$('.rail-btn.needs-book').forEach(b => { b.disabled = !hasBook; });
+    // chapter slider follows the active toc entry
+    const prog = $('#prog');
+    if (prog && document.activeElement !== prog) {
+      const items = $$('#toc-list .list-item[data-ch]');
+      const cur = items.findIndex(x => x.classList.contains('active'));
+      prog.disabled = items.length < 2;
+      if (items.length > 1 && cur >= 0) prog.value = String(Math.round(cur / (items.length - 1) * 100));
+      const f = (Number(prog.value) - prog.min) / (prog.max - prog.min) * 100;
+      prog.style.setProperty('--fill', f + '%');
+    }
+    $('#toc-sub').textContent = text('#toc-count');
+    // play state
+    const pp = $('#tts-playpause');
+    const playing = !!(pp && pp.querySelector('.js-playico use') && pp.querySelector('.js-playico use').getAttribute('href') === '#i-pause');
+    const ttsActive = !!(pp && pp.classList.contains('active'));
+    [$('#pl-play use'), $('#mini-play use')].forEach(u => u && u.setAttribute('href', playing ? '#g-pause' : '#g-play'));
+    body.classList.toggle('tts-active', ttsActive);
+    // speed
+    const rate = text('#playback-rate-val') || '1.0x';
+    const rnum = parseFloat(rate) || 1;
+    $$('#speed-chips button').forEach(b => b.classList.toggle('active', Math.abs(Number(b.dataset.r) - rnum) < 0.001));
+    const voiceSel = $('#set-tts-voice');
+    const voice = voiceSel && voiceSel.selectedIndex >= 0 ? (voiceSel.options[voiceSel.selectedIndex].textContent || '') : '';
+    $('#mini-voice').textContent = (voice ? voice + ' · ' : '') + rate;
+    $('#mini-line').textContent = text('#ai-activity-text');
+    // notifications dot
+    const dot = $('.info-dot');
+    $$('.badge-dot').forEach(d => { d.hidden = !dot || dot.hidden; });
+    // sync
+    const st = text('#sync-status') || '未连接';
+    $('#b-sync-text').textContent = st;
+    const ok = /已连接|已同步|完成/.test(st);
+    $('#b-sync-dot').className = 'dot' + (ok ? ' ok' : '');
+    $('#b-sync-line').classList.toggle('off', !ok);
+    const rc = $$('#remote-list .list-item').length;
+    $('#b-remote-count').textContent = rc ? rc + ' 本' : '';
+    $('#b-version').textContent = text('#app-version-line') || '书和语音都只存在你的设备上';
+    $$('.b-win-only').forEach(el => { el.hidden = !isWinShell(); });
+    // app.js hides the update button outside the Android app (nothing to update there)
+    const upd = $('#btn-app-update');
+    $('#check-update').hidden = !upd || upd.style.display === 'none';
+    updateMini();
+  }
+  function updateMini() {
+    const show = body.dataset.view === 'reader' && body.classList.contains('tts-active') &&
+      !(body.classList.contains('pane-open') && body.dataset.pane === 'listen');
+    $('#mini').hidden = !show;
+  }
+  function refreshSettingsPane() {
+    try { if (window.readerInfoBlocksImported) window.readerInfoBlocksImported(); } catch (e) { /* ignore */ }
+    const n = $$('#info-blocks-list > *').filter(x => !x.classList.contains('hint')).length;
+    $('#b-muted-count').textContent = n ? n + ' 条' : '';
+    mirrorStatus();
+  }
+
+  // B controls <- original settings (call whenever settings may have changed)
+  function syncControls() {
+    const v = sel => { const el = $(sel); return el ? el.value : ''; };
+    const c = sel => { const el = $(sel); return !!(el && el.checked); };
+    const theme = v('#set-theme') || body.dataset.theme || 'dark';
+    $$('#themes button').forEach(b => b.classList.toggle('active', b.dataset.t === theme));
+    const font = v('#set-font') || 'system';
+    $$('#font-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === font));
+    const mode = v('#set-mode') || 'page';
+    $$('[data-bind="mode"] button').forEach(b => b.classList.toggle('active', b.dataset.v === mode));
+    $('#fs-o').textContent = v('#set-size') || '18';
+    [['#ln', '#ln-o', '#set-line'], ['#pg', '#pg-o', '#set-para'], ['#mg', '#mg-o', '#set-margin']].forEach(([r, o, src]) => {
+      const val = v(src);
+      if (val === '') return;
+      const el = $(r);
+      if (document.activeElement !== el) el.value = val;
+      $(o).textContent = val;
+      el.style.setProperty('--fill', ((el.value - el.min) / (el.max - el.min) * 100) + '%');
+    });
+    $('#only-ch').checked = c('#set-only-chapter');
+    $('#b-simplified').checked = c('#set-simplified');
+    $('#b-encoding').value = v('#set-txt-encoding');
+    $('#b-auto-sync').checked = c('#set-auto-sync');
+    $('#b-auto-dl').checked = c('#set-auto-download');
+    $('#b-vram').checked = c('#set-auto-release-vram');
+    const pd = $('#prebuilt-details');
+    if (pd && $('#offline-fold').open !== pd.open) $('#offline-fold').open = pd.open;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phone: tap zones on the page (left / right turn the page, middle shows the menus)
+  // ---------------------------------------------------------------------------
+  function phoneTap(ev, ratio) {
+    if (!tapZones() || body.dataset.view !== 'reader' || ev.defaultPrevented) return;
+    if (isPhone() && body.classList.contains('pane-open')) return;
+    try {
+      const sel = (ev.view && ev.view.getSelection) ? ev.view.getSelection() : window.getSelection();
+      if (sel && String(sel).trim()) return;
+    } catch (e) { /* ignore */ }
+    if (body.classList.contains('chrome-on')) { body.classList.remove('chrome-on'); return; }
+    const paged = body.dataset.readerMode !== 'scroll';
+    if (paged && ratio < 0.3) press($('#btn-prev-page'));
+    else if (paged && ratio > 0.7) press($('#btn-next-page'));
+    else body.classList.add('chrome-on');
+  }
+  function pagingKey(e) {
+    const k = e.key;
+    if (['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].indexOf(k) < 0) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || body.dataset.view !== 'reader') return;
+    if (body.dataset.readerMode === 'scroll') return; // native scrolling keys keep working
+    const t = e.target;
+    if (window.readerIsTypingTarget && window.readerIsTypingTarget(t)) return;
+    const tag = t && t.tagName ? String(t.tagName).toUpperCase() : '';
+    if (tag === 'SELECT' || (tag === 'INPUT' && t.type === 'range')) return;
+    if ($$('.pop').some(p => !p.hidden) || !$('#rename-dlg').hidden || !$('#searchbox').hidden) return;
+    e.preventDefault();
+    press($(k === 'ArrowLeft' || k === 'PageUp' ? '#btn-prev-page' : '#btn-next-page'));
+  }
+  // EPUB pages are iframes: their key events never reach the main document.
+  function hookFrames() {
+    $$('#content iframe').forEach(f => {
+      let doc = null;
+      try { doc = f.contentDocument; } catch (e) { return; }
+      if (!doc || !doc.documentElement || doc.documentElement.dataset.bPagingHook) return;
+      doc.documentElement.dataset.bPagingHook = '1';
+      doc.addEventListener('keydown', pagingKey);
+    });
+  }
+  function bindPhoneTaps() {
+    const vp = $('#viewport');
+    if (vp) vp.addEventListener('click', ev => {
+      if (ev.target && ev.target.closest && ev.target.closest('#custom-scrollbar')) return;
+      const r = vp.getBoundingClientRect();
+      if (r.width) phoneTap(ev, (ev.clientX - r.left) / r.width);
+    });
+  }
+  // EPUB pages live in iframes whose clicks never reach #viewport; app.js forwards them to
+  // window.readerOnUnitTap, so wrap it once app.js has defined it.
+  function wrapUnitTap() {
+    const orig = window.readerOnUnitTap;
+    if (typeof orig !== 'function' || orig.__bWrapped) return;
+    const wrapped = function (ev) {
+      orig.call(this, ev);
+      try {
+        if (!ev || !ev.view || ev.view === window) return;
+        const frame = $$('#content iframe').find(f => f.contentWindow === ev.view);
+        const vp = $('#viewport');
+        if (!frame || !vp) return;
+        const fr = frame.getBoundingClientRect(), vr = vp.getBoundingClientRect();
+        const x = fr.left + ev.clientX * (fr.width / (ev.view.innerWidth || fr.width || 1));
+        if (vr.width) phoneTap(ev, (x - vr.left) / vr.width);
+      } catch (e) { /* ignore */ }
+    };
+    wrapped.__bWrapped = true;
+    window.readerOnUnitTap = wrapped;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 1b: wire B controls
+  // ---------------------------------------------------------------------------
+  function on(sel, type, fn) { const el = $(sel); if (el) el.addEventListener(type, fn); }
+  function bind() {
+    // navigation
+    $$('.rail-btn[data-go="library"], .tabbar [data-tab="library"]').forEach(b => b.addEventListener('click', () => { closePane(true); setView('library'); }));
+    $$('.rail-btn[data-pane], .phone-tools [data-pane]').forEach(b => b.addEventListener('click', () => openPane(b.dataset.pane)));
+    $$('.tabbar [data-tab="listen"], .tabbar [data-tab="settings"]').forEach(b => b.addEventListener('click', () => openPane(b.dataset.tab)));
+    $$('.pane-close').forEach(b => b.addEventListener('click', () => closePane()));
+    on('#scrim', 'click', () => closePane());
+    on('#back', 'click', () => { closePane(true); setView('library'); });
+
+    // reader chrome
+    on('#ch-prev', 'click', () => press($('#btn-prev-chapter')));
+    on('#ch-next', 'click', () => press($('#btn-next-chapter')));
+    on('#edge-l', 'click', () => press($('#btn-prev-page')));
+    on('#edge-r', 'click', () => press($('#btn-next-page')));
+    let seekTimer = null;
+    on('#prog', 'input', e => {
+      const el = e.target;
+      el.style.setProperty('--fill', el.value + '%');
+      clearTimeout(seekTimer);
+      seekTimer = setTimeout(() => {
+        const items = $$('#toc-list .list-item[data-ch]');
+        if (!items.length) return;
+        const idx = Math.max(0, Math.min(items.length - 1, Math.round(Number(el.value) / 100 * (items.length - 1))));
+        if (!items[idx].classList.contains('active')) items[idx].click();
+      }, 150);
+    });
+    on('#r-search', 'click', () => {
+      closePops();
+      $('#searchbox').hidden = false;
+      setTimeout(() => { const i = $('#inbook-search'); if (i) { i.focus(); emit(i, 'input'); } }, 0);
+    });
+    on('#search-x', 'click', () => { $('#searchbox').hidden = true; });
+    on('#slot-search-results', 'click', e => { if (e.target.closest('.search-item')) setTimeout(() => { $('#searchbox').hidden = true; }, 0); });
+    on('#r-look', 'click', e => { openPop('#pop-look', e.currentTarget); syncControls(); });
+    on('#p-look', 'click', e => { openPop('#pop-look', e.currentTarget); syncControls(); });
+    on('#open-look-2', 'click', e => {
+      const anchor = body.dataset.view === 'reader' && !isPhone() ? $('#r-look') : e.currentTarget;
+      if (isPhone()) closePane();
+      openPop('#pop-look', anchor); syncControls();
+    });
+    on('#r-listen', 'click', () => openPane('listen'));
+    on('#r-more', 'click', e => openPop('#pop-more', e.currentTarget));
+    $$('.bell-btn').forEach(b => b.addEventListener('click', e => openBell(e.currentTarget)));
+
+    // more menu
+    const menu = (sel, fn) => on(sel, 'click', () => { closePops(); fn(); });
+    menu('#m-bm', () => press($('#btn-add-bookmark')));
+    menu('#m-copy-p', () => press($('#copy-menu-visible')));
+    menu('#m-copy-c', () => press($('#copy-menu-chapter')));
+    menu('#m-fit', () => press($('#btn-fit-window')));
+    menu('#m-detect', () => press(itemAction(legacyItemById(currentBookId()), '探测')));
+
+    // book card menu
+    $$('#pop-card button[data-a]').forEach(b => b.addEventListener('click', () => {
+      const a = b.dataset.a, id = cardBookId;
+      closePops();
+      const item = legacyItemById(id);
+      if (!item) return;
+      if (a === 'open') openBookAndRead(id);
+      if (a === 'detect') press(itemAction(item, '探测'));
+      if (a === 'rename') startRename(id);
+      if (a === 'del') press($('.item-action.danger', item));
+    }));
+    on('#rename-ok', 'click', () => finishRename(true));
+    on('#rename-cancel', 'click', () => finishRename(false));
+    on('#rename-input', 'keydown', e => { if (e.key === 'Enter') finishRename(true); if (e.key === 'Escape') finishRename(false); });
+
+    // library
+    on('#import', 'click', () => press($('#file-input')));
+    on('#import-2', 'click', () => press($('#file-input')));
+    on('#from-pc', 'click', () => { openPane('settings'); $('#slot-remote').hidden = false; });
+    on('#lib-search', 'input', e => setValue($('#book-search'), e.target.value, 'input'));
+    $$('#lib-sort button').forEach(b => b.addEventListener('click', () => {
+      $$('#lib-sort button').forEach(x => x.classList.toggle('active', x === b));
+      sortMode = b.dataset.v;
+      mirrorLibrary();
+    }));
+    on('#cont-read', 'click', () => openBookAndRead($('#continue').dataset.bookId));
+    on('#cont-listen', 'click', () => { openBookAndRead($('#continue').dataset.bookId); openPane('listen'); });
+
+    // marks pane
+    $$('#marks-seg button').forEach(b => b.addEventListener('click', () => openPane('marks', b.dataset.v)));
+    on('#add-bm', 'click', () => press($('#btn-add-bookmark')));
+    on('#hist-clear', 'click', () => press($('#btn-clear-history')));
+    // picking a chapter / bookmark / history entry jumps in the book: show the page
+    ['#slot-toc', '#slot-bm', '#slot-hist'].forEach(sel => on(sel, 'click', e => {
+      const it = e.target.closest('.list-item');
+      if (!it || e.target.closest('.item-action, button, input')) return;
+      setTimeout(() => { if (isPhone()) closePane(true); setView('reader'); }, 0);
+    }));
+    on('#slot-remote', 'click', e => {
+      const b = e.target.closest('.item-action');
+      if (b && /打开/.test(b.textContent || '')) setTimeout(() => setView('reader'), 300);
+    });
+
+    // listen pane
+    on('#pl-play', 'click', () => press($('#tts-playpause')));
+    on('#mini-play', 'click', () => press($('#tts-playpause')));
+    on('#pl-prev', 'click', () => press($('#tts-prev')));
+    on('#pl-next', 'click', () => press($('#tts-next')));
+    on('#pl-stop', 'click', () => press($('#tts-stop')));
+    on('#pl-exit', 'click', () => {
+      // app.js: tapping the "reader" nav again while on the page exits read-aloud mode (stop + clear marks)
+      closePane(true);
+      setView('reader');
+      if (body.dataset.mobileView === 'reader') press($('#bottom-nav button[data-panel="reader"]'));
+    });
+    on('#mini-open', 'click', () => openPane('listen'));
+    $$('#speed-chips button').forEach(b => b.addEventListener('click', () => {
+      if (window.readerSetRate) window.readerSetRate(Math.round(Number(b.dataset.r) * 100));
+      setTimeout(mirrorStatus, 30);
+    }));
+    on('#only-ch', 'change', e => setChecked($('#set-only-chapter'), e.target.checked));
+    on('#offline-fold', 'toggle', e => {
+      const pd = $('#prebuilt-details');
+      if (pd && pd.open !== e.target.open) pd.open = e.target.open; // app.js refreshes marks on its toggle
+    });
+
+    // settings pane
+    $$('[data-bind="mode"] button').forEach(b => b.addEventListener('click', () => { setValue($('#set-mode'), b.dataset.v, 'change'); syncControls(); }));
+    on('#b-simplified', 'change', e => setChecked($('#set-simplified'), e.target.checked));
+    on('#b-encoding', 'change', e => setValue($('#set-txt-encoding'), e.target.value, 'change'));
+    on('#b-auto-sync', 'change', e => setChecked($('#set-auto-sync'), e.target.checked));
+    on('#b-auto-dl', 'change', e => setChecked($('#set-auto-download'), e.target.checked));
+    on('#b-vram', 'change', e => setChecked($('#set-auto-release-vram'), e.target.checked));
+    on('#sync-now', 'click', () => press($('#btn-sync-now')));
+    on('#remote-row', 'click', () => { const r = $('#slot-remote'); r.hidden = !r.hidden; if (!r.hidden) press($('#side-tabs .tab[data-panel="sync"]')); });
+    on('#open-muted', 'click', e => openBell(isPhone() ? null : e.currentTarget, true));
+    on('#check-update', 'click', () => press($('#btn-app-update')));
+    on('#restart', 'click', () => press($('#btn-restart-app')));
+
+    // look popover
+    $$('#themes button').forEach(b => b.addEventListener('click', () => { setValue($('#set-theme'), b.dataset.t, 'change'); syncControls(); }));
+    $$('#font-seg button').forEach(b => b.addEventListener('click', () => { setValue($('#set-font'), b.dataset.v, 'change'); syncControls(); }));
+    // app.js re-paginates EPUB on 'change' (release), so send it after 'input', debounced for the stepper.
+    let sizeCommit = null;
+    const stepFont = d => {
+      const el = $('#set-size');
+      const next = Math.max(Number(el.min) || 14, Math.min(Number(el.max) || 34, (Number(el.value) || 18) + d));
+      setValue(el, next, 'input');
+      clearTimeout(sizeCommit);
+      sizeCommit = setTimeout(() => emit(el, 'change'), 450);
+      syncControls();
+    };
+    on('#fs-dn', 'click', () => stepFont(-1));
+    on('#fs-up', 'click', () => stepFont(1));
+    [['#ln', '#set-line'], ['#pg', '#set-para'], ['#mg', '#set-margin']].forEach(([r, src]) => {
+      on(r, 'input', e => { setValue($(src), e.target.value, 'input'); syncControls(); });
+      on(r, 'change', () => emit($(src), 'change'));
+    });
+    on('#look-reset', 'click', () => { press($('#btn-reset-settings')); setTimeout(syncControls, 30); });
+
+    // close popovers on outside click / Escape
+    document.addEventListener('click', e => {
+      if (e.target.closest('.pop, .bell-btn, #r-look, #p-look, #r-more, .book-more, #open-look-2, #open-muted, .voice-menu')) return;
+      closePops();
+    });
+    // Left/right arrow (and PageUp/PageDown) turn pages in page mode, like the edge buttons.
+    document.addEventListener('keydown', pagingKey);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      if (!$('#rename-dlg').hidden) return;
+      if ($$('.pop').some(p => !p.hidden)) { closePops(); return; }
+      if (!$('#searchbox').hidden) { $('#searchbox').hidden = true; return; }
+      if (body.classList.contains('pane-open')) closePane();
+    });
+    // the phone welcome text describes phone gestures
+    if (tapZones()) {
+      $('#step2-text').textContent = '点屏幕左右两侧或左右滑动翻页，点中间显示菜单。';
+      $('#step1-text').textContent = '支持 TXT、EPUB、PDF、MOBI、AZW3；也可以在「设置 › 电脑上的书」里直接下载。';
+    }
+    bindPhoneTaps();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 2: after app.js
+  // ---------------------------------------------------------------------------
+  let mirrorTimer = null;
+  function scheduleMirror() {
+    if (mirrorTimer) return;
+    mirrorTimer = setTimeout(() => {
+      mirrorTimer = null;
+      try { mirrorStatus(); } catch (e) { /* ignore */ }
+      try { if (body.dataset.view === 'library') mirrorLibrary(); else mirrorContinue(); } catch (e) { /* ignore */ }
+    }, 40);
+  }
+  function watch() {
+    const targets = ['#book-list', '#toc-list', '#remote-list', '#book-title', '#location-label', '#ai-activity-text',
+      '#playback-rate-val', '#tts-playpause', '#sync-status', '#app-version-line', '#btn-fit-window', '.info-dot', '#toc-count'];
+    targets.forEach(sel => {
+      const el = $(sel);
+      if (el) new MutationObserver(scheduleMirror).observe(el, { childList: true, subtree: true, characterData: true, attributes: true });
+    });
+    // settings can also change from the other device (sync) or from app.js itself
+    window.addEventListener('reader-settings-applied', () => setTimeout(syncControls, 0));
+    document.addEventListener('change', e => { if (e.target && e.target.closest && e.target.closest('#legacy-ui, .b-legacy')) setTimeout(syncControls, 0); }, true);
+  }
+  function init() {
+    wrapUnitTap();
+    watch();
+    watchViewportSize();
+    const content = $('#content');
+    if (content) new MutationObserver(() => setTimeout(hookFrames, 50)).observe(content, { childList: true, subtree: true });
+    hookFrames();
+    syncControls();
+    mirrorStatus();
+    // Start on the bookshelf; app.js has already reopened the last book in the background, so
+    // "continue reading" resumes exactly where the reader left off. Silent: app.js runs its own startup sync.
+    setView('library', true);
+  }
+
+  adoptAll();
+  bind();
+  window.bInit = init;
+  window.bSetView = setView;
+  window.bOpenPane = openPane;
+  window.bClosePane = closePane;
+  window.bMirror = () => { wrapUnitTap(); mirrorStatus(); mirrorLibrary(); syncControls(); };
+})();
