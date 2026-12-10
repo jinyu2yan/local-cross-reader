@@ -5386,7 +5386,7 @@
         event.preventDefault();
         if (window.readerRateKey) window.readerRateKey(k);
       }
-    });
+    }, true);
   }
 
   function bindReader() {

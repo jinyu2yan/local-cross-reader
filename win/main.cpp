@@ -515,6 +515,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
 
+    case WM_SETFOCUS:
+        if (g_controller) {
+            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        return 0;
+
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) != WA_INACTIVE && g_controller) {
+            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        return 0;
+
+    case WM_KEYDOWN:
+        if (wParam == VK_SPACE && !(lParam & 0x40000000)) {
+            if (g_controller) {
+                g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            if (g_webview) {
+                g_webview->ExecuteScript(
+                    L"if(window.readerToggleTtsPlayPause && !(window.readerIsTypingTarget && window.readerIsTypingTarget(document.activeElement))){window.readerToggleTtsPlayPause();}",
+                    nullptr);
+            }
+            return 0;
+        }
+        break;
+
     case WM_TTS_DONE: {
         std::wstring* id = reinterpret_cast<std::wstring*>(lParam);
         if (id) {
@@ -1067,7 +1093,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             RECT rc;
                             GetClientRect(g_hwnd, &rc);
                             controller->put_Bounds(rc);
+                            // 启动与页面加载完成后自动把键盘焦点交给 WebView2（落到 document.body，不触发放大镜跳控件），
+                            // 让用户一进软件或切回窗口后直接按空格即可暂停/继续朗读，无需先点鼠标。
+                            g_webview->add_NavigationCompleted(
+                                Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                    [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                                        if (g_controller && GetForegroundWindow() == g_hwnd) {
+                                            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                                        }
+                                        return S_OK;
+                                    }).Get(), nullptr);
                             g_webview->Navigate(L"http://127.0.0.1:8765/");
+                            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                             return S_OK;
                         }).Get());
             }).Get());
