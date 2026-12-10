@@ -913,6 +913,7 @@
   // active，异步高亮或 iframe 重建时又可能没及时套回来，看着像句子还没读完蓝色就没了。
   // 重绘后按文本重套即可恢复，不依赖易错位的章内索引。
   let activeSpeechText = '';
+  let activeSpeechIndex = -1;
   function clearHighlights(root) {
     if (!root) return;
     root.querySelectorAll('.tts-unit.active').forEach(el => el.classList.remove('active'));
@@ -920,7 +921,7 @@
   // 在一个（可能是新建的）根节点里把当前朗读句重新标蓝。
   function restoreActiveHighlight(root) {
     if (!root || !activeSpeechText) return;
-    const el = findUnitByText(root, -1, activeSpeechText);
+    const el = findUnitByText(root, activeSpeechIndex >= 0 ? activeSpeechIndex : null, activeSpeechText);
     if (el) el.classList.add('active');
   }
 
@@ -957,69 +958,79 @@
   // （朗读单句等高亮等低频路径仍走原样，避免为一条记录付建索引的代价）。
   function findUnitByText(root, index, text, idx) {
     if (!root) return null;
+    // 明确传入负数（如 globalToLocalIndex 判出不在当前 spine 页）直接返回 null，绝不误匹配当前页的重复句
+    if (typeof index === 'number' && Number.isFinite(index) && index < 0) return null;
+    const hasRef = typeof index === 'number' && Number.isFinite(index) && index >= 0;
+    const ref = hasRef ? index : 0;
     const canon = canonFind;
     const target = canon(text);
     if (idx && idx.root === root) {
       const all = idx.all, canonOf = idx.canonOf, byText = idx.byText;
-      // 关键：没有文本可核对时，绝不裸用这个索引命中，宁可不标也不误标。
-      const byIndex = all[index];
-      if (byIndex && (!target || canonOf[index] === target)) return byIndex;
+      const byIndex = hasRef ? all[ref] : null;
+      if (byIndex && (!target || canonOf[ref] === target)) return byIndex;
       if (target) {
-        const lo = Math.max(0, index - 3), hi = Math.min(all.length, index + 4);
+        const lo = Math.max(0, ref - 3), hi = Math.min(all.length, ref + 4);
+        let nearBest = null, nearDist = Infinity;
         for (let i = lo; i < hi; i++) {
-          if (canonOf[i] === target) return all[i];
+          if (canonOf[i] === target) {
+            const dist = Math.abs(i - ref);
+            if (dist < nearDist) { nearBest = all[i]; nearDist = dist; }
+          }
         }
+        if (nearBest) return nearBest;
         // 全局精确匹配；重复文本时选离当前索引最近的
         const hits = byText.get(target);
         if (hits && hits.length) {
           let best = null, bestDist = Infinity;
           for (let k = 0; k < hits.length; k++) {
-            const dist = Math.abs(hits[k] - index);
+            const dist = Math.abs(hits[k] - ref);
             if (dist < bestDist) { best = all[hits[k]]; bestDist = dist; }
           }
           if (best) return best;
         }
-        // 包含关系只作 PDF 文字层被切碎时的兜底，且限定在索引邻域
+        // 包含关系只作 PDF 文字层被切碎时的兜底，且限定在索引邻域并取最近
+        let subBest = null, subDist = Infinity;
         for (let i = lo; i < hi; i++) {
           const t = canonOf[i];
-          if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) return all[i];
+          if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) {
+            const dist = Math.abs(i - ref);
+            if (dist < subDist) { subBest = all[i]; subDist = dist; }
+          }
         }
-        return null;
+        return subBest;
       }
       return byIndex || null;
     }
     const all = root.querySelectorAll('.tts-unit[data-tts]');
-    // 关键：EPUB 一章跨多个 spine 文件时，朗读队列用「整章序号」，而正文 DOM 的
-    // data-tts 是「当前页内序号」。两者数字常常重叠却指向完全不同的句子。旧代码
-    // 在文本匹配失败后无条件 return byIndex（拿整章序号查页内 data-tts），于是
-    // 读到后面时，前面同序号的句子被误标成已读——用户看到「没读的地方冒黄标」。
-    // now：没有文本可核对时，绝不裸用这个索引命中，宁可不标也不误标。
-    const byIndex = root.querySelector('.tts-unit[data-tts="' + index + '"]');
+    const byIndex = hasRef ? root.querySelector('.tts-unit[data-tts="' + ref + '"]') : null;
     if (byIndex && (!target || canon(byIndex.textContent) === target)) return byIndex;
     if (target) {
-      // 先在当前索引附近找，轻微错位时只在邻近几句里纠正，不整本乱跳
-      const lo = Math.max(0, index - 3), hi = Math.min(all.length, index + 4);
+      const lo = Math.max(0, ref - 3), hi = Math.min(all.length, ref + 4);
+      let nearBest = null, nearDist = Infinity;
       for (let i = lo; i < hi; i++) {
-        if (canon(all[i].textContent) === target) return all[i];
+        if (canon(all[i].textContent) === target) {
+          const dist = Math.abs(i - ref);
+          if (dist < nearDist) { nearBest = all[i]; nearDist = dist; }
+        }
       }
-      // 再全局精确匹配；重复文本时选离当前索引最近的
+      if (nearBest) return nearBest;
       let best = null, bestDist = Infinity;
       for (let i = 0; i < all.length; i++) {
         if (canon(all[i].textContent) === target) {
-          const dist = Math.abs(i - index);
+          const dist = Math.abs(i - ref);
           if (dist < bestDist) { best = all[i]; bestDist = dist; }
         }
       }
       if (best) return best;
-      // 包含关系只作 PDF 文字层被切碎时的兜底，且限定在索引邻域：
-      // 全局包含匹配会让短句命中前面那句，高亮闪一下。
+      let subBest = null, subDist = Infinity;
       for (let i = lo; i < hi; i++) {
         const t = canon(all[i].textContent);
-        if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) return all[i];
+        if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) {
+          const dist = Math.abs(i - ref);
+          if (dist < subDist) { subBest = all[i]; subDist = dist; }
+        }
       }
-      // 有目标文本却一句都没匹配上：说明这一句不在当前页（整章序号 ≠ 页内序号）。
-      // 此时 byIndex 是同号但不同文的句子，绝不能标。让调用方跳过，等翻到它所在页再标。
-      return null;
+      return subBest;
     }
     return byIndex;
   }
@@ -1629,6 +1640,7 @@
       if (!el) return;
       el.classList.add('active');
       activeSpeechText = text || el.textContent || '';
+      activeSpeechIndex = Number(el.dataset.tts);
       this._crossPages = null; // 每句重算：本句跨页分界（按播放进度提前翻页用）
       if (this.mode === 'page') {
         const style = getComputedStyle(this.container);
@@ -2636,14 +2648,21 @@
         // 用 index 优先会把「另一句」拉到 offset，看着像位置越偏越远。
         // 文本是唯一稳定的身份；只有文本找不到（书被换掉）才退回 index。
         const norm = u => (u.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-        let target = units.find(u => norm(u) === anchor.text);
-        if (!target) {
-          // 繁简写法差异：原文与正文一个繁一个简，直接比字符串会失败。归一化后再比，
-          // 命中仍是「同一句」，可以安全用 index/位置校正。
-          if (anchor.text) {
-            const want = canonForMatch(anchor.text);
-            target = units.find(u => canonForMatch(norm(u)) === want);
+        const refIdx = (Number.isFinite(anchor.index) && anchor.index >= 0) ? anchor.index : 0;
+        const pickClosest = pred => {
+          let best = null, bestDist = Infinity;
+          for (let i = 0; i < units.length; i++) {
+            if (pred(units[i])) {
+              const d = Math.abs(i - refIdx);
+              if (d < bestDist) { best = units[i]; bestDist = d; }
+            }
           }
+          return best;
+        };
+        let target = pickClosest(u => norm(u) === anchor.text);
+        if (!target && anchor.text) {
+          const want = canonForMatch(anchor.text);
+          target = pickClosest(u => canonForMatch(norm(u)) === want);
         }
         if (!target) {
           // 冷启动 display(cfi) 偶发落到书开头：此刻 DOM 里根本没有锚点句，
@@ -3241,14 +3260,32 @@
     async ensureUnitVisible(unit, isStale) {
       if (!unit) return false;
       const idx = (unit.localIndex !== undefined ? unit.localIndex : unit.index);
-      const want = unit.sectionHref ? normalizeEpubHref(unit.sectionHref).split('#')[0] : '';
+      let want = unit.sectionHref ? normalizeEpubHref(unit.sectionHref).split('#')[0] : '';
+      // 若调用方未传 sectionHref（如跳到最后已读），从 _chapterUnits 反查最接近 idx 的同文句所在页
+      if (!want && this._chapterUnits && this._chapterUnits.length) {
+        const cu = this._chapterUnits;
+        const target = canonFind(unit.text);
+        if (cu[idx] && cu[idx].sectionHref && (!target || canonFind(cu[idx].text) === target)) {
+          want = normalizeEpubHref(cu[idx].sectionHref).split('#')[0];
+        } else if (target) {
+          let bestHref = '', bestDist = Infinity;
+          for (let i = 0; i < cu.length; i++) {
+            if (cu[i] && cu[i].sectionHref && canonFind(cu[i].text) === target) {
+              const d = Math.abs(i - (Number.isFinite(idx) ? idx : 0));
+              if (d < bestDist) { bestDist = d; bestHref = cu[i].sectionHref; }
+            }
+          }
+          if (bestHref) want = normalizeEpubHref(bestHref).split('#')[0];
+        }
+      }
       const doc = this.contentDocument();
       const loc = this.rendition && this.rendition.currentLocation();
       const cur = normalizeEpubHref((loc && loc.start && loc.start.href) || '').split('#')[0];
       const ci = this._spineIndexOfHref ? this._spineIndexOfHref(cur) : (this._spineHrefs ? this._spineHrefs.indexOf(cur) : -1);
       const wi = want ? (this._spineIndexOfHref ? this._spineIndexOfHref(want) : (this._spineHrefs ? this._spineHrefs.indexOf(want) : -1)) : -1;
       // 已经在目标物理页且能找到句子，无需切换
-      if ((wi < 0 || wi === ci) && doc && findUnitByText(doc, idx, unit.text)) return false;
+      const localCheck = this.globalToLocalIndex ? this.globalToLocalIndex(idx, unit.text) : idx;
+      if ((wi < 0 || wi === ci) && doc && localCheck >= 0 && findUnitByText(doc, localCheck, unit.text)) return false;
       if (wi < 0 || !this._spineHrefs || !this._spineHrefs[wi]) return false;
       if (isStale && isStale()) return false;
       // 一步直达目标 spine 页，并清掉旧页的大框与锚点循环
@@ -3272,7 +3309,8 @@
       for (let i = 0; i < 5; i++) {
         if (isStale && isStale()) return false;
         const d2 = this.contentDocument();
-        if (d2 && findUnitByText(d2, idx, unit.text)) break;
+        const l2 = this.globalToLocalIndex ? this.globalToLocalIndex(idx, unit.text) : idx;
+        if (d2 && l2 >= 0 && findUnitByText(d2, l2, unit.text)) break;
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
       return true;
@@ -3481,10 +3519,14 @@
       const doc = this.contentDocument();
       if (!doc) return;
       clearHighlights(doc);
-      const el = findUnitByText(doc, index, text);
+      // 必须先将整章序号换算成当前 spine 页内序号，否则多 spine 章里重复句会闪到后面同文句！
+      const local = this.globalToLocalIndex ? this.globalToLocalIndex(index, text) : index;
+      if (typeof local === 'number' && local < 0) return;
+      const el = findUnitByText(doc, local, text);
       if (!el) return;
       el.classList.add('active');
       activeSpeechText = text || el.textContent || '';
+      activeSpeechIndex = Number(el.dataset.tts);
       this._crossPages = null;
       this._epubBasePage = null;
       if (this.mode === 'page') {
@@ -3597,32 +3639,64 @@
       if (!doc) return globalIndex;
       const units = (this._chapterUnits && this._chapterUnits.length) ? this._chapterUnits : (this.units || []);
       if (!units.length) return globalIndex;
-      const canon = s => canonForMatch(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
-      // 缓存键用数组/文档引用，不用序号：章切换会换 units，spine 翻页会换 iframe doc，
-      // 引用一变就自动重建；同章同页反复调用直接命中。
+      // 按文本记录整章内「全部」出现位置（数组），重复句按离 globalIndex 最近选取，绝不永远跳首个！
       if (!this._gilCache || this._gilCache.units !== units) {
-        const map = new Map();
+        const byText = new Map();
         for (let i = 0; i < units.length; i++) {
-          const k = canon(units[i].text);
-          if (k && !map.has(k)) map.set(k, i);
+          const k = canonFind(units[i].text);
+          if (!k) continue;
+          if (!byText.has(k)) byText.set(k, []);
+          byText.get(k).push(i);
         }
-        this._gilCache = { units, doc: null, base: -1, map };
+        this._gilCache = { units, doc: null, base: -1, pageLen: 0, byText };
       }
       const cache = this._gilCache;
       if (cache.doc !== doc) {
-        const first = doc.querySelector('.tts-unit[data-tts="0"]');
-        const t = first ? canon(first.textContent) : '';
-        cache.base = t && cache.map.has(t) ? cache.map.get(t) : -1;
+        let base = -1, pageLen = 0;
+        // 优先用当前 spine href 在 _chapterUnits 里精确找本页起始 base 与长度
+        const loc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+        const curHref = normalizeEpubHref((loc && loc.start && loc.start.href) || this.currentHref || '').split('#')[0];
+        const hrefMatch = (a, b) => !!a && !!b && (a === b || a.endsWith('/' + b) || b.endsWith('/' + a));
+        if (curHref) {
+          for (let i = 0; i < units.length; i++) {
+            const uh = normalizeEpubHref((units[i] && units[i].sectionHref) || '').split('#')[0];
+            if (hrefMatch(uh, curHref)) {
+              if (base < 0) base = i;
+              pageLen++;
+            } else if (base >= 0) {
+              break;
+            }
+          }
+        }
+        if (base < 0) {
+          const first = doc.querySelector('.tts-unit[data-tts="0"]');
+          const t = first ? canonFind(first.textContent) : '';
+          const arr = t && cache.byText.get(t);
+          base = (arr && arr.length) ? arr[0] : -1;
+          pageLen = doc.querySelectorAll('.tts-unit[data-tts]').length;
+        }
+        cache.base = base;
+        cache.pageLen = pageLen;
         cache.doc = doc;
       }
-      const target = canon(text);
-      // 有精确文本时，直接在整章队列里找这句的整章序号，再减当前页 base
-      if (target && cache.map.has(target)) {
-        const i = cache.map.get(target);
-        return cache.base >= 0 ? Math.max(0, i - cache.base) : globalIndex;
+      if (cache.base < 0) return globalIndex;
+      const target = canonFind(text);
+      let gIdx = globalIndex;
+      if (units[globalIndex] && (!target || canonFind(units[globalIndex].text) === target)) {
+        gIdx = globalIndex;
+      } else if (target && cache.byText.has(target)) {
+        const hits = cache.byText.get(target);
+        let best = hits[0], bestDist = Infinity;
+        for (let k = 0; k < hits.length; k++) {
+          const d = Math.abs(hits[k] - globalIndex);
+          if (d < bestDist) { bestDist = d; best = hits[k]; }
+        }
+        gIdx = best;
       }
-      const base = cache.base;
-      return base >= 0 ? Math.max(0, globalIndex - base) : globalIndex;
+      const local = gIdx - cache.base;
+      // 不在当前 spine 页范围内时明确返回 -1（绝不夹成 0，避免误标/误高亮当前页的重复句）
+      if (local < 0 || (cache.pageLen > 0 && local >= cache.pageLen)) return -1;
+      return local;
     }
 
     // 当前页 data-tts=0 那句对应整章队列里的序号（base）。

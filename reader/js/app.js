@@ -1779,24 +1779,37 @@
   function setTtsResumeUnit(localIndex, text) {
     if (!window.TTS) return -1;
     const st = TTS.state ? TTS.state() : {};
-    const norm = s => String(s || '').replace(/\s+/g, '').trim();
+    const norm = s => {
+      let str = String(s || '');
+      if (window.ZhConvert && ZhConvert.toSimplified) str = ZhConvert.toSimplified(str);
+      return str.replace(/\s+/g, '').trim();
+    };
     const targetIndex = Number(localIndex) || 0;
     const targetText = norm(text);
+    const curCh = adapter ? adapter.chapterIndex : -1;
     let unit = null, found = -1;
     const units = currentUnits || [];
-    // 朗读队列 = 当前章 + 下一章，currentUnits 的下标就是队列下标；
-    // 先按「章内序号 + 文本」找，文本对不上时退到纯文本，最后才用序号。
+    // 朗读队列 = 当前章 + 下一章，只匹配当前章内的句子，重复句选离 targetIndex 最近的
     for (let i = 0; i < units.length; i++) {
       const u = units[i];
       if (!u) continue;
+      if (u.chapter !== undefined && curCh >= 0 && u.chapter !== curCh) continue;
       const li = u.localIndex !== undefined ? u.localIndex : u.index;
       if (Number(li) === targetIndex && (!targetText || norm(u.text) === targetText)) {
         unit = u; found = i; break;
       }
     }
     if (found < 0 && targetText) {
+      let bestDist = Infinity;
       for (let i = 0; i < units.length; i++) {
-        if (units[i] && norm(units[i].text) === targetText) { unit = units[i]; found = i; break; }
+        const u = units[i];
+        if (!u) continue;
+        if (u.chapter !== undefined && curCh >= 0 && u.chapter !== curCh) continue;
+        if (norm(u.text) === targetText) {
+          const li = u.localIndex !== undefined ? u.localIndex : u.index;
+          const d = Math.abs(Number(li) - targetIndex);
+          if (d < bestDist) { bestDist = d; unit = u; found = i; }
+        }
       }
     }
     const global = found >= 0 ? found : Math.max(0, Math.min(targetIndex, (st.total || targetIndex + 1) - 1));
@@ -1827,8 +1840,14 @@
     }
     const index = Number(target.index) || 0;
     const text = String(target.text || '');
+    // 从当前章朗读单元查出 sectionHref，供 EPUB 多 spine 章一步翻到目标物理页
+    let sectionHref = '';
+    const cu = currentUnits || [];
+    const curUnit = cu.find(u => u && (u.chapter === undefined || u.chapter === chapter) &&
+      Number(u.localIndex !== undefined ? u.localIndex : u.index) === index);
+    if (curUnit && curUnit.sectionHref) sectionHref = curUnit.sectionHref;
     if (adapter.ensureUnitVisible) {
-      try { await adapter.ensureUnitVisible({ localIndex: index, index, text, chapter }); }
+      try { await adapter.ensureUnitVisible({ localIndex: index, index, text, chapter, sectionHref }); }
       catch (e) { /* 翻页失败也要继续尝试高亮 */ }
     }
     if (adapter.highlight) {
@@ -2261,20 +2280,40 @@
       return;
     }
     // 电脑与手机各记各的档，手机上也能看到电脑读到哪：每条标明来源设备和周档。
-    const sourceNames = { exit: '退出时', sync: '同步时', daily: '每周存档', weekly: '每周存档', manual: '手动' };
+    const sourceNames = { tts: 'AI朗读', exit: '退出时', sync: '同步时', daily: '自动存档', weekly: '自动存档', manual: '手动' };
+    const fmtRangeTime = (start, end) => {
+      const d1 = new Date(start || end), d2 = new Date(end || start);
+      const pad = n => String(n).padStart(2, '0');
+      const head = (d1.getMonth() + 1) + '/' + d1.getDate() + ' ' + pad(d1.getHours()) + ':' + pad(d1.getMinutes());
+      const mins = Math.round(((end || start) - (start || end)) / 60000);
+      if (mins >= 1) {
+        return head + '–' + pad(d2.getHours()) + ':' + pad(d2.getMinutes()) + '（' + mins + ' 分钟）';
+      }
+      return head;
+    };
     items.forEach(item => {
       const row = document.createElement('div');
       row.className = 'list-item';
       row.innerHTML = '<div class="item-main"><div class="item-title"></div><div class="item-sub"></div></div>';
       row.querySelector('.item-title').textContent = item.bookName || '未知书籍';
-      const page = item.location && item.location.page ? '第 ' + item.location.page + ' 页' : '';
-      const chapter = item.location && item.location.chapter !== undefined ? '第 ' + (item.location.chapter + 1) + ' 章' : '';
-      const times = item.count > 1 ? ' · 读过 ' + item.count + ' 次' : '';
+      const minCh = Number.isFinite(Number(item.minChapter)) ? Number(item.minChapter) : null;
+      const maxCh = Number.isFinite(Number(item.maxChapter)) ? Number(item.maxChapter) : null;
+      let chapter = '';
+      if (minCh !== null && maxCh !== null && minCh !== maxCh) {
+        chapter = '第 ' + (minCh + 1) + ' 章 → 第 ' + (maxCh + 1) + ' 章';
+      } else if (item.location && item.location.chapter !== undefined) {
+        chapter = '第 ' + (item.location.chapter + 1) + ' 章';
+      }
+      const pStart = item.startLocation && item.startLocation.page;
+      const pEnd = item.location && item.location.page;
+      const page = (pStart && pEnd && pStart !== pEnd && minCh === maxCh)
+        ? ('第 ' + pStart + '→' + pEnd + ' 页')
+        : (pEnd ? '第 ' + pEnd + ' 页' : '');
       const dev = (ReadingHistory.deviceName && ReadingHistory.deviceName(item.device)) || '电脑';
-      const week = item.weekKey ? ' · ' + item.weekKey + ' 周档' : '';
+      const timeStr = fmtRangeTime(item.startTime || item.time, item.time);
       row.querySelector('.item-sub').textContent =
         dev + ' · ' + (sourceNames[item.source] || item.source) + ' · ' +
-        new Date(item.time).toLocaleString() + times + week + ' · ' + [chapter, page].filter(Boolean).join(' / ');
+        timeStr + ' · ' + [chapter, page].filter(Boolean).join(' / ');
       row.onclick = async () => {
         let id = item.bookId;
         let book = await BookStore.getBook(id);
@@ -5015,14 +5054,28 @@
           toast('当前页已读完，已按设置停止');
           return;
         }
-        // 队列只预载到下一章；读完若还有后续章节，继续构建队列接着读
+        // 队列只预载到下一章；读完若还有后续章节，自动跳过空章继续构建队列接着读
         if (autoContinue && adapter && adapter.chapterIndex + 1 < adapter.chapters.length) {
           (async () => {
-            await adapter.goToChapter(adapter.chapterIndex + 1);
-            await refreshTtsUnits();
-            updateLocation();
-            TTS.play();
-          })().catch(err => toast('继续朗读失败：' + (err && err.message ? err.message : err)));
+            let nextCh = adapter.chapterIndex + 1;
+            while (nextCh < adapter.chapters.length) {
+              await adapter.goToChapter(nextCh);
+              await refreshTtsUnits();
+              updateLocation();
+              if (TTS.state().total > 0) {
+                TTS.play();
+                return;
+              }
+              nextCh += 1;
+            }
+            setTtsActivity('已完成');
+            const _pb = $('#tts-progress-bar'); if (_pb) _pb.style.width = '100%';
+            setTtsButtons('stop');
+            toast('朗读完成');
+          })().catch(err => {
+            toast('继续朗读失败：' + (err && err.message ? err.message : err));
+            setTtsButtons('stop');
+          });
           return;
         }
         setTtsActivity('已完成');

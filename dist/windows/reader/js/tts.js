@@ -291,9 +291,15 @@ window.TTS = (function () {
     // 下一章音频此时已在预合成队列里，切章无需等待接口。
     if (cur && nextUnit && cur.chapter !== nextUnit.chapter) {
       diag('INFO', '朗读跨章：第 ' + cur.chapter + ' 章 → 第 ' + nextUnit.chapter + ' 章（下一章音频已提前缓存）');
-      Promise.resolve()
-        .then(() => callbacks.onChapterBoundary(nextUnit.chapter, index,
-          nextUnit.localIndex !== undefined ? nextUnit.localIndex : 0))
+      const boundaryTask = Promise.resolve().then(() =>
+        callbacks.onChapterBoundary(nextUnit.chapter, index,
+          nextUnit.localIndex !== undefined ? nextUnit.localIndex : 0)
+      );
+      const timeoutTask = new Promise(resolve => setTimeout(() => {
+        diag('WARN', '跨章页面切换超时（8s），继续朗读第 ' + nextUnit.chapter + ' 章');
+        resolve();
+      }, 8000));
+      Promise.race([boundaryTask, timeoutTask])
         .catch(err => diag('ERR', '跨章切换失败: ' + errText(err)))
         .then(() => {
           if (playing && id === String(currentId) && !paused) speakCurrent();
@@ -690,8 +696,8 @@ window.TTS = (function () {
     //   - 这句在 doneReqIds → 服务端已完成、只是响应还在回传 → 继续等
     //   - 这句在 failedReqIds，或四种状态都没有它 → 失败/没接到/被跳过 → 立即中止本请求重试
     // 另留一个很长的兜底超时，仅当连状态都查不到、服务端整体卡死时才最终放弃。
-    const WATCH_GRACE_MS = (typeof window !== 'undefined' && window.__synthWatchDelay) || 1500;
-    const WATCH_EVERY_MS = (typeof window !== 'undefined' && window.__synthWatchEvery) || 1200;
+    const WATCH_GRACE_MS = (typeof window !== 'undefined' && window.__synthWatchDelay) || 4000;
+    const WATCH_EVERY_MS = (typeof window !== 'undefined' && window.__synthWatchEvery) || 1500;
     const HARD_TIMEOUT_MS = (typeof window !== 'undefined' && window.__synthTimeoutMs) || 120000;
     const requestId = 'r' + (++synthReqSeq) + '_' + i;
     payload.requestId = requestId;
@@ -699,6 +705,7 @@ window.TTS = (function () {
     let watchTimer = null;
     let watchStopped = false;
     let synthLost = false;
+    let watchMissCount = 0;
     let fetchAbortCtrl = null;   // 本次 /tts 请求的中止器，watch 判定失败时用它中断
     const doFetch = () => {
       if (controller && controller.signal.aborted) throw new Error('已取消');
@@ -741,10 +748,17 @@ window.TTS = (function () {
             const active = st.activeReqId || '';
             if (done.indexOf(requestId) >= 0 || active === requestId || queued.indexOf(requestId) >= 0) {
               // 正在合成 / 排队 / 服务端已完成只是响应在回传——都继续等，不误判
+              watchMissCount = 0;
               watchTimer = setTimeout(watch, WATCH_EVERY_MS);
               return;
             }
-            // 既不在完成/在做/排队，服务端还明确报了失败（failedReqIds 有它或状态为空但已过宽限）
+            const explicitFail = failed.indexOf(requestId) >= 0;
+            if (!explicitFail && ++watchMissCount < 2) {
+              // 偶发排队/预检延迟：连续两次未见再判失败，避免误杀正在回传的响应（WinError 10053）
+              watchTimer = setTimeout(watch, WATCH_EVERY_MS);
+              return;
+            }
+            // 既不在完成/在做/排队，服务端还明确报了失败或连续两次查无此单
             diag('WARN', '第 ' + i + ' 句按服务端状态判定为失败/未接到（reqId=' + requestId +
               '，state=' + (st.state || '?') + '），中止本请求重试');
             synthLost = true;
@@ -803,7 +817,13 @@ window.TTS = (function () {
     // 切音色/清池时排队任务被作废会 resolve(undefined)，这里仍交回 entry，
     // 避免调用方把 undefined 当音频对象用（正在合成当前句时切音色也会走到）。
     // 传 i：覆盖模式下从后往前合成，队列据此跳过已被朗读越过的句子。
-    entry.promise = enqueueSynth(doFetch, unit.text, !!allowLegacy, i).then(res => res || entry);
+    entry.promise = enqueueSynth(doFetch, unit.text, !!allowLegacy, i).then(res => {
+      if (!res || !res.audio) {
+        if (audioCache.get(key) === entry) audioCache.delete(key);
+        throw new Error('合成任务已取消');
+      }
+      return res;
+    });
     audioCache.set(key, entry);
     return entry.promise;
   }
@@ -980,15 +1000,71 @@ window.TTS = (function () {
     prefetchNext();
   }
 
-  function playPreparedAudio(entry, id) {
+  let audioWatchTimer = null;
+  function clearAudioWatch() {
+    if (audioWatchTimer) { clearInterval(audioWatchTimer); audioWatchTimer = null; }
+  }
+
+  function recoverOrSkip(unit, currentIndex, id, reason, retryFn) {
+    clearAudioWatch();
+    if (!playing || id !== String(currentId)) return;
+    const key = audioCacheKey(currentIndex);
+    const bad = audioCache.get(key);
+    if (bad) {
+      audioCache.delete(key);
+      try { releaseAudioEntry(bad); } catch (e) { /* ignore */ }
+    }
+    const retryKey = currentIndex + '|' + id;
+    const tried = synthRetryCounts.get(retryKey) || 0;
+    if (tried < 1 && typeof retryFn === 'function') {
+      synthRetryCounts.set(retryKey, tried + 1);
+      diag('WARN', '第 ' + currentIndex + ' 句' + reason + '，重试一次');
+      callbacks.onStatus('正在重试本句…');
+      setTimeout(() => {
+        if (playing && id === String(currentId) && !paused) retryFn();
+      }, 250);
+      return;
+    }
+    synthRetryCounts.delete(retryKey);
+    diag('WARN', '第 ' + currentIndex + ' 句重试后仍失败（' + reason + '），跳过继续下一句');
+    if (typeof callbacks.onNotice === 'function') {
+      callbacks.onNotice('一句朗读失败已跳过：' + briefReason((unit && unit.text) || '').slice(0, 40));
+    }
+    chunkDone(id, false);
+  }
+
+  function playPreparedAudio(entry, id, onPlaybackFail) {
+    clearAudioWatch();
+    if (!entry || !entry.audio || entry.audio.error) {
+      return Promise.reject(new Error('音频对象无效或加载失败'));
+    }
     const audio = entry.audio;
     activeChannel = engine() === 'ai' ? 'ai' : 'local-ai';
     currentAudio = audio;
-    audio.onended = () => chunkDone(id);
-    // 播放进度：按页模式下长句跨两页时，让正文按字数比例提前翻到下一页。
-    // 用真实音频时间比，倍速播放同样准确；时长未知时不报。
+    const startedAt = Date.now();
+    let lastTime = -1;
+    let lastAdvanceAt = startedAt;
+    const handleFail = msg => {
+      clearAudioWatch();
+      if (!playing || id !== String(currentId)) return;
+      diag('ERR', msg);
+      if (typeof onPlaybackFail === 'function') {
+        onPlaybackFail(new Error(msg));
+      } else {
+        recoverOrSkip(units[index], index, id, msg, () => speakCurrent(true));
+      }
+    };
+    audio.onended = () => {
+      clearAudioWatch();
+      if (!playing || id !== String(currentId)) return;
+      chunkDone(id);
+    };
     audio.ontimeupdate = () => {
       if (!playing || paused || id !== String(currentId)) return;
+      if (audio.currentTime !== lastTime) {
+        lastTime = audio.currentTime;
+        lastAdvanceAt = Date.now();
+      }
       const d = audio.duration;
       if (!d || !isFinite(d) || d <= 0) return;
       const ratio = Math.max(0, Math.min(1, audio.currentTime / d));
@@ -996,16 +1072,43 @@ window.TTS = (function () {
     };
     audio.onerror = () => {
       const mediaError = audio.error ? ('code=' + audio.error.code + ' ' + (audio.error.message || '')) : '未知媒体错误';
-      const msg = 'AI 音频播放失败：' + mediaError + ' src=' + String(entry.src || '').slice(0, 120);
-      diag('ERR', msg);
-      callbacks.onError(msg);
-      stop();
+      handleFail('AI 音频播放失败：' + mediaError);
     };
+    // 播放卡死看门狗：捕获 Chromium/WebView2 丢失 onended 或 currentTime 长时间停滞，彻底解决读着读着静默停住
+    audioWatchTimer = setInterval(() => {
+      if (!playing || id !== String(currentId) || currentAudio !== audio) {
+        clearAudioWatch();
+        return;
+      }
+      if (paused) { lastAdvanceAt = Date.now(); return; }
+      if (audio.ended) {
+        diag('WARN', '音频已播完但丢失 ended 事件，自动推进下一句');
+        clearAudioWatch();
+        chunkDone(id);
+        return;
+      }
+      if (audio.currentTime !== lastTime) {
+        lastTime = audio.currentTime;
+        lastAdvanceAt = Date.now();
+        return;
+      }
+      const stalledMs = Date.now() - lastAdvanceAt;
+      const d = audio.duration;
+      const rate = Math.max(0.25, playbackRateValue());
+      const maxTotalMs = (isFinite(d) && d > 0) ? Math.max(15000, (d / rate) * 1000 + 8000) : 90000;
+      if (stalledMs > 12000 || (Date.now() - startedAt) > maxTotalMs) {
+        try { audio.pause(); } catch (e) { /* ignore */ }
+        handleFail('音频播放停滞超时（' + Math.round(stalledMs / 1000) + 's）');
+      }
+    }, 1000);
     try { audio.currentTime = 0; } catch (e) { /* ignore */ }
     applyPlaybackRate();
     const p = audio.play();
     if (!p || !p.catch) return Promise.resolve();
-    return p.catch(err => { throw new Error('调用音频播放失败: ' + errText(err)); });
+    return p.catch(err => {
+      clearAudioWatch();
+      throw new Error('调用音频播放失败: ' + errText(err));
+    });
   }
 
   function speakWithLocalAi(unit, id) {
@@ -1044,44 +1147,22 @@ window.TTS = (function () {
     currentPromise
       .then(entry => {
         if (!playing || id !== String(currentId)) return;
-        // 暂停期间合成才完成：音频已进缓存，先不要播放，恢复时再从缓存取出播放。
+        if (!entry || !entry.audio) throw new Error('音频未就绪');
         if (paused) {
           diag('INFO', '第 ' + currentIndex + ' 句在暂停期间合成完成，已缓存，恢复后播放');
           return;
         }
         diag('INFO', '第 ' + currentIndex + ' 句音频就绪，来源=' +
-          (entry.src.indexOf('data:') === 0 ? 'base64' : 'URL') +
+          (String(entry.src || '').indexOf('data:') === 0 ? 'base64' : 'URL') +
           ' 时长=' + (entry.duration || '未知') +
           (audioCache.has(audioCacheKey(currentIndex)) ? '（已预合成）' : ''));
-        return playPreparedAudio(entry, id);
+        return playPreparedAudio(entry, id, err => {
+          recoverOrSkip(unit, currentIndex, id, errText(err), () => speakWithLocalAi(units[currentIndex], id));
+        });
       })
       .catch(err => {
-        if (!playing || id !== String(currentId)) return;
-        // 关键：一句合成失败绝不代表整个 AI 服务挂了。
-        // 以前这里置 localAiReady=false，导致后面所有句都不是 local-ai，
-        // 被降级到系统语音（电脑上没中文音色→不发声、完成回调不触发→卡死），
-        // 表现为「这句卡住、后面几句也不读」。现在只针对本句处理，不动全局。
         const reason = (err && err.synthTimeout) ? '合成超时' : errText(err);
-        const retryKey = currentIndex + '|' + id;
-        const tried = synthRetryCounts.get(retryKey) || 0;
-        if (tried < 1) {
-          // 偶发失败（引擎抖动/网络瞬间中断）：重试本句一次，保证内容不丢。
-          synthRetryCounts.set(retryKey, tried + 1);
-          diag('WARN', '第 ' + currentIndex + ' 句' + reason + '，重试一次');
-          callbacks.onStatus('正在重试本句…');
-          setTimeout(() => {
-            if (playing && id === String(currentId)) speakWithLocalAi(units[currentIndex], id);
-          }, 200);
-          return;
-        }
-        // 重试仍失败：跳过这一句、直接读下一句，保证朗读连贯不中断。
-        // 只在右上角消息里记录哪句被跳过，绝不降级到没中文音色的系统语音卡住。
-        synthRetryCounts.delete(retryKey);
-        diag('WARN', '第 ' + currentIndex + ' 句重试后仍失败（' + reason + '），跳过继续下一句');
-        if (typeof callbacks.onNotice === 'function') {
-          callbacks.onNotice('一句朗读失败已跳过：' + briefReason(unit.text || '').slice(0, 40));
-        }
-        chunkDone(id);
+        recoverOrSkip(unit, currentIndex, id, reason, () => speakWithLocalAi(units[currentIndex], id));
       });
   }
 
@@ -1167,8 +1248,7 @@ window.TTS = (function () {
         return playPreparedAudio({ audio: new Audio(src), src: src }, id);
       })
       .catch(err => {
-        callbacks.onError('AI 语音接口失败：' + err.message);
-        stop();
+        recoverOrSkip(unit, index, id, 'AI 语音接口失败：' + errText(err), () => speakWithAI(unit, id));
       });
   }
 
@@ -1179,6 +1259,13 @@ window.TTS = (function () {
     }
     const unit = units[index];
     const id = nextId();
+    // 提前跳过空句/纯空白句，防止发给 /tts 400 或卡死回调
+    const cleanText = String((unit && unit.text) || '').replace(/[\s\u200b-\u200d\ufeff]+/g, '');
+    if (!unit || !cleanText) {
+      diag('INFO', '第 ' + index + ' 句为空白句，自动跳过');
+      setTimeout(() => chunkDone(id, false), 0);
+      return;
+    }
     if (!silent) callbacks.onStart(unit, index);
     // 旧清单把「1.小标题」拼进正文音频：标题句本身没音频，但下一句的音频已经读过它。
     // 直接推进队列，不再用系统语音单独读一遍，避免同一标题响两次。
@@ -1216,18 +1303,35 @@ window.TTS = (function () {
       currentPromise
         .then(entry => {
           if (!playing || id !== String(currentId)) return;
+          if (!entry || !entry.audio) throw new Error('离线语音音频无效');
           if (paused) return; // 暂停期间只缓存，恢复时从缓存播放
-          diag('INFO', '第 ' + currentIndex + ' 句命中整本书预合成，优先播放本地 MP3（不经 AI 服务）');
-          // 明确告诉用户这句用的是本地预合成音频，不是当前音色实时合成，
-          // 免得听起来像「换了音色却没生效」而分不清到底有没有用上预合成。
+          diag('INFO', '第 ' + currentIndex + ' 句命中整本书离线语音，优先播放本地 MP3（不经 AI 服务）');
           readMode = 'prebuilt';
-          if (callbacks.onStatus) callbacks.onStatus('朗读中 · 预合成');
-          return playPreparedAudio(entry, id);
+          if (callbacks.onStatus) callbacks.onStatus('朗读中 · 离线语音');
+          return playPreparedAudio(entry, id, err => {
+            if (window.Prebuilt && Prebuilt.hashForText && info.bookId) {
+              const h = Prebuilt.hashForText(info.bookId, prebuiltVoice(), unit.text);
+              if (h) prebuiltFailed.add(h);
+            }
+            if (engine() === 'local-ai') {
+              speakWithLocalAi(units[currentIndex], id);
+            } else {
+              recoverOrSkip(unit, currentIndex, id, errText(err), () => speakCurrent(true));
+            }
+          });
         })
         .catch(err => {
-          diag('WARN', '预合成音频读取失败，回退实时合成: ' + errText(err));
+          diag('WARN', '离线语音读取失败，尝试实时合成或恢复: ' + errText(err));
           if (!playing || id !== String(currentId)) return;
-          speakWithFallback(unit, id);
+          if (window.Prebuilt && Prebuilt.hashForText && info.bookId) {
+            const h = Prebuilt.hashForText(info.bookId, prebuiltVoice(), unit.text);
+            if (h) prebuiltFailed.add(h);
+          }
+          if (engine() === 'local-ai') {
+            speakWithLocalAi(unit, id);
+          } else {
+            recoverOrSkip(unit, currentIndex, id, errText(err), () => speakCurrent(true));
+          }
         });
       return;
     }
@@ -1311,12 +1415,13 @@ window.TTS = (function () {
     if (mode === 'windows') postNative({ type: 'tts-resume' });
     else if (mode === 'android' && window.AndroidTTS) window.AndroidTTS.resume();
     else if (mode === 'system' && 'speechSynthesis' in window) window.speechSynthesis.resume();
-    else if (currentAudio) currentAudio.play().catch(() => {});
+    else if (currentAudio) currentAudio.play().catch(() => { if (playing && !paused) speakCurrent(true); });
   }
 
   function pause() {
     if (!playing || paused) return;
     paused = true;
+    clearAudioWatch();
     pauseEngine();
     callbacks.onStatus('已暂停');
   }
@@ -1326,16 +1431,11 @@ window.TTS = (function () {
     // 恢复也作废旧 play 的 pending 回调，避免它和恢复朗读各读一句抢游标。
     playGeneration += 1;
     paused = false;
-    // 先写默认态：后面 speakCurrent 若还在加载音色/引擎，会再写一次加载提示把它盖回去。
-    // 原来写在最后，会把刚出现的「正在加载音色…」冲成「朗读中」，看起来像提示丢了。
     callbacks.onStatus('朗读中');
     const mode = activeChannel || engine();
     if (mode === 'android') {
-      // 安卓 WebView 的 pause 无法可靠恢复，重新合成当前句
       speakCurrent(true);
-    } else if ((mode === 'local-ai' || mode === 'ai') && !currentAudio) {
-      // 暂停期间音频可能刚合成完但没播放（currentAudio 为空）。
-      // 重新走 speakCurrent 会命中缓存，立刻从该句继续，不会卡住。
+    } else if ((mode === 'local-ai' || mode === 'ai') && (!currentAudio || currentAudio.ended || currentAudio.error || !currentAudio.src)) {
       speakCurrent(true);
     } else {
       resumeEngine();
@@ -1350,6 +1450,7 @@ window.TTS = (function () {
   function stop() {
     playing = false;
     paused = false;
+    clearAudioWatch();
     if (enginePollTimer) { clearInterval(enginePollTimer); enginePollTimer = null; }
     if (aiWaitTimer) { clearInterval(aiWaitTimer); aiWaitTimer = null; }
     // 播放代次 +1：让上一次 play 里还在等预合成清单的回调作废，
