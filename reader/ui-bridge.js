@@ -262,7 +262,7 @@
   }
 
   // ---- 全格式封面提取（EPUB / PDF / MOBI / AZW3）与本地缩略图缓存 ----
-  const COVER_PREFIX = 'lr_cover_v2_';
+  const COVER_PREFIX = 'lr_cover_v3_';
   const coverMem = new Map();
   const coverQueue = [];
   let coverRunning = false;
@@ -394,7 +394,15 @@
     const input = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
     const mobi = await MobiParser.initMobiFile(input);
     try {
-      // 1. 尝试从前两节内容中提取第一张已解析好的图片（<img> blob URL）
+      // 1. 优先读 MOBI EXTH 头部内置封面（如《投资中最简单的事》）
+      if (typeof mobi.getCoverImage === 'function') {
+        const coverUrl = mobi.getCoverImage();
+        if (coverUrl) {
+          const url = await imageSrcToDataUrl(coverUrl, false);
+          if (url) return url;
+        }
+      }
+      // 2. 兜底：从前几节内容中提取第一张图片
       const spine = (mobi.getSpine && mobi.getSpine()) || [];
       for (let i = 0; i < Math.min(3, spine.length); i++) {
         const r = mobi.loadChapter && mobi.loadChapter(spine[i].id);
@@ -861,12 +869,27 @@
       const item = legacyItemById(id);
       if (!item) return;
       if (a === 'open') openBookAndRead(id);
+      if (a === 'cover') {
+        const ci = $('#b-cover-input');
+        if (ci) { ci.dataset.bookId = id; ci.value = ''; ci.click(); }
+      }
       if (a === 'detect') press(itemAction(item, '探测'));
       if (a === 'rename') startRename(id);
       if (a === 'del') press($('.item-action.danger', item));
     }));
     on('#rename-ok', 'click', () => finishRename(true));
     on('#rename-cancel', 'click', () => finishRename(false));
+    on('#b-cover-input', 'change', async e => {
+      const ci = e.target;
+      const bid = ci && ci.dataset.bookId;
+      const file = ci && ci.files && ci.files[0];
+      if (!bid || !file) return;
+      const dataUrl = await imageSrcToDataUrl(URL.createObjectURL(file), true);
+      if (dataUrl) {
+        saveCachedCover(bid, dataUrl);
+        updateCoverDom(bid);
+      }
+    });
     on('#rename-input', 'keydown', e => { if (e.key === 'Enter') finishRename(true); if (e.key === 'Escape') finishRename(false); });
 
     // library

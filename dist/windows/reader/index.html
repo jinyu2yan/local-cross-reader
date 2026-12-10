@@ -334,11 +334,13 @@
   <div class="pop menu" id="pop-card" hidden>
     <div class="card-audio-info" id="pop-card-audio" hidden></div>
     <button data-a="open"><svg class="g"><use href="#g-book-open"/></svg>打开</button>
+    <button data-a="cover"><svg class="g"><use href="#g-sparkle"/></svg>更换封面</button>
     <button data-a="detect"><svg class="g"><use href="#g-sparkle"/></svg>自动识别书名</button>
     <button data-a="rename"><svg class="g"><use href="#g-type"/></svg>改名</button>
     <hr>
     <button data-a="del" class="danger"><svg class="g"><use href="#g-x"/></svg>从书架删除</button>
   </div>
+  <input type="file" id="b-cover-input" accept="image/*" hidden>
 
   <div class="searchbox" id="searchbox" hidden>
     <div class="search-pill big"><svg class="g"><use href="#g-search"/></svg><span class="b-slot b-grow" id="slot-search-input"></span><button class="icon-btn sm" id="search-x" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></div>
