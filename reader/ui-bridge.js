@@ -261,14 +261,60 @@
     return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
-  // ---- 全格式封面提取（EPUB / PDF / MOBI / AZW3）与本地缩略图缓存 ----
+  // ---- 全格式封面提取（EPUB / PDF / MOBI / AZW3）+ 自定义封面双端同步 ----
   const COVER_PREFIX = 'lr_cover_v3_';
+  const CUSTOM_COVERS_KEY = 'reader.customCovers.v1';
   const coverMem = new Map();
   const coverQueue = [];
   let coverRunning = false;
+  function loadCustomCovers() {
+    try {
+      const d = JSON.parse(localStorage.getItem(CUSTOM_COVERS_KEY) || '{}');
+      return (d && typeof d === 'object') ? d : {};
+    } catch (e) { return {}; }
+  }
+  function saveCustomCovers(map) {
+    try { localStorage.setItem(CUSTOM_COVERS_KEY, JSON.stringify(map || {})); } catch (e) { /* quota */ }
+  }
+  function setCustomCover(bookId, dataUrl) {
+    if (!bookId || !dataUrl) return;
+    const map = loadCustomCovers();
+    map[bookId] = { dataUrl, updatedAt: Date.now() };
+    saveCustomCovers(map);
+    coverMem.set(bookId, dataUrl);
+    updateCoverDom(bookId);
+    if (window.Sync && Sync.pushState) {
+      Promise.resolve(Sync.pushState({ light: false })).catch(() => {});
+    }
+  }
+  window.BookCovers = {
+    exportAll() { return loadCustomCovers(); },
+    importAll(incoming) {
+      if (!incoming || typeof incoming !== 'object') return false;
+      const cur = loadCustomCovers();
+      let changed = false;
+      Object.keys(incoming).forEach(bid => {
+        const inc = incoming[bid];
+        if (!inc || !inc.dataUrl) return;
+        const prev = cur[bid];
+        if (!prev || Number(inc.updatedAt || 0) > Number(prev.updatedAt || 0)) {
+          cur[bid] = { dataUrl: inc.dataUrl, updatedAt: Number(inc.updatedAt || Date.now()) };
+          coverMem.set(bid, inc.dataUrl);
+          changed = true;
+        }
+      });
+      if (changed) {
+        saveCustomCovers(cur);
+        Object.keys(incoming).forEach(bid => updateCoverDom(bid));
+      }
+      return changed;
+    }
+  };
   function getCachedCover(bookId) {
     if (!bookId) return null;
     if (coverMem.has(bookId)) return coverMem.get(bookId);
+    const custom = loadCustomCovers()[bookId];
+    if (custom && custom.dataUrl) { coverMem.set(bookId, custom.dataUrl); return custom.dataUrl; }
     try {
       const v = localStorage.getItem(COVER_PREFIX + bookId);
       if (v !== null) { coverMem.set(bookId, v); return v; }
@@ -873,6 +919,27 @@
         const ci = $('#b-cover-input');
         if (ci) { ci.dataset.bookId = id; ci.value = ''; ci.click(); }
       }
+      if (a === 'save-cover') {
+        (async () => {
+          const bk = legacyBooks().find(x => x.id === id);
+          let url = getCachedCover(id);
+          if (!url && bk) {
+            url = await extractBookCoverDataUrl(id, bk.type);
+            if (url) { saveCachedCover(id, url); updateCoverDom(id); }
+          }
+          if (!url) {
+            const toastEl = $('#toast');
+            if (toastEl) { toastEl.textContent = '这本书暂无封面可保存'; toastEl.classList.add('show'); setTimeout(() => toastEl.classList.remove('show'), 2200); }
+            return;
+          }
+          const aEl = document.createElement('a');
+          aEl.href = url;
+          aEl.download = ((bk && bk.name) || '封面').replace(/[\\/:*?"<>|]/g, '_') + '_封面.jpg';
+          document.body.appendChild(aEl);
+          aEl.click();
+          aEl.remove();
+        })();
+      }
       if (a === 'detect') press(itemAction(item, '探测'));
       if (a === 'rename') startRename(id);
       if (a === 'del') press($('.item-action.danger', item));
@@ -886,8 +953,7 @@
       if (!bid || !file) return;
       const dataUrl = await imageSrcToDataUrl(URL.createObjectURL(file), true);
       if (dataUrl) {
-        saveCachedCover(bid, dataUrl);
-        updateCoverDom(bid);
+        setCustomCover(bid, dataUrl);
       }
     });
     on('#rename-input', 'keydown', e => { if (e.key === 'Enter') finishRename(true); if (e.key === 'Escape') finishRename(false); });

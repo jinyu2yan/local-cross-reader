@@ -434,7 +434,7 @@ std::string MergeStateJson(const std::string& oldJson, const std::string& newJso
     std::map<std::string, std::string> incoming = JsonObjectItems(newJson);
     if (incoming.empty()) return oldJson;
     // 进度 / 书签 / 删除墓碑 / 按书设置：按书合并，取 actAt/updatedAt 新的
-    const char* mapKeys[] = { "progress", "bookmarks", "deleted", "bookSettings" };
+    const char* mapKeys[] = { "progress", "bookmarks", "deleted", "bookSettings", "bookCovers" };
     for (const char* k : mapKeys) {
         auto it = incoming.find(k);
         if (it == incoming.end()) continue;
