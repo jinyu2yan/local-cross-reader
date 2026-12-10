@@ -385,12 +385,18 @@
 
   // ---- 离线语音总占用体积统计（每本书汇总）----
   const audioSizeByBook = new Map();
+  const audioSizeByName = new Map();
   let audioSizeFetching = false;
+  function getAudioBytes(bookId, bookName) {
+    const byId = bookId ? (audioSizeByBook.get(bookId) || 0) : 0;
+    if (byId > 0) return byId;
+    return bookName ? (audioSizeByName.get(bookName) || 0) : 0;
+  }
   function applyAudioSizeDom() {
     $$('#grid .book').forEach(card => {
       const badge = $('.cover-audio', card);
       if (!badge) return;
-      const bytes = audioSizeByBook.get(card.dataset.bookId) || 0;
+      const bytes = getAudioBytes(card.dataset.bookId, card.dataset.bookName);
       if (bytes > 0) {
         badge.textContent = '离线语音 ' + fmtBytes(bytes);
         badge.hidden = false;
@@ -401,7 +407,8 @@
     const pbLine = $('#b-pb-size');
     if (pbLine) {
       const curId = currentBookId();
-      const bytes = curId ? (audioSizeByBook.get(curId) || 0) : 0;
+      const curName = ($('#rt-book') && $('#rt-book').textContent) || '';
+      const bytes = getAudioBytes(curId, curName);
       if (bytes > 0) {
         pbLine.textContent = '本书离线语音总占用：' + fmtBytes(bytes);
         pbLine.hidden = false;
@@ -415,12 +422,15 @@
     audioSizeFetching = true;
     try {
       const next = new Map();
+      const nextName = new Map();
       if (window.Prebuilt && Prebuilt.statusBooks) {
         const rows = await Prebuilt.statusBooks('') || [];
         rows.forEach(r => {
-          if (!r || !r.bookId) return;
+          if (!r) return;
           const b = Number(r.bytes || r.totalBytes || 0);
-          if (b > 0) next.set(r.bookId, (next.get(r.bookId) || 0) + b);
+          if (b <= 0) return;
+          if (r.bookId) next.set(r.bookId, (next.get(r.bookId) || 0) + b);
+          if (r.bookName) nextName.set(r.bookName, (nextName.get(r.bookName) || 0) + b);
         });
       }
       if (window.BookStore && BookStore.estimatePrebuiltBytes) {
@@ -434,7 +444,9 @@
         }
       }
       audioSizeByBook.clear();
+      audioSizeByName.clear();
       next.forEach((v, k) => audioSizeByBook.set(k, v));
+      nextName.forEach((v, k) => audioSizeByName.set(k, v));
       applyAudioSizeDom();
     } catch (e) { /* ignore */ }
     finally { audioSizeFetching = false; }
@@ -495,7 +507,7 @@
         cardBookId = b.id;
         const info = $('#pop-card-audio');
         if (info) {
-          const bytes = audioSizeByBook.get(b.id) || 0;
+          const bytes = getAudioBytes(b.id, b.name);
           if (bytes > 0) { info.textContent = '离线语音占用：' + fmtBytes(bytes); info.hidden = false; }
           else { info.hidden = true; }
         }

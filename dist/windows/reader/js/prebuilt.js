@@ -68,7 +68,7 @@ window.Prebuilt = (function () {
     }
     const all = await loadDesktopManifests();
     if (!all) return [];
-    const mine = all.filter(x => String(x.manifest.bookId || '') === String(bookId || ''));
+    const mine = bookId ? all.filter(x => String(x.manifest.bookId || '') === String(bookId)) : all;
     return mine.map(x => {
       const m = x.manifest;
       const entries = m.entries || {};
