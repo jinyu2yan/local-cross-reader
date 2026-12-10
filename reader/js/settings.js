@@ -11,6 +11,14 @@ window.Settings = (function () {
   const DEFAULTS = {
     theme: 'dark',
     font: 'system',
+    // 正文标记色：留空=取色器显示当前主题配套色，填 hex 则是用户独立选的一套覆盖色。
+    // 三色各自独立、双端同步；一旦自定义就固定保留，切主题不再清掉（不会换过去又换回来）。
+    // 朗读色同时用作高亮底色与描边，由下面按不同透明度派生。
+    readMarkColor: '',
+    pbMarkColor: '',
+    activeMarkColor: '',
+    // 已读黄标的半透明程度：null=跟随主题自带的透明度；0.1~0.9=用户自定。
+    readMarkAlpha: null,
     size: 18,
     line: 30,
     para: 10,
@@ -142,6 +150,46 @@ window.Settings = (function () {
     return true;
   }
 
+  // #rrggbb -> rgba(r,g,b,alpha)；非法输入返回空串（调用方据此移除覆盖）。
+  function hexToRgba(hex, alpha) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+    if (!m) return '';
+    const n = parseInt(m[1], 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+  }
+  // 已读黄标的透明度：用户没调(null)时返回 null，让主题 CSS 变量的透明度生效。
+  function readAlpha() {
+    const v = current.readMarkAlpha;
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    if (!isFinite(n)) return null;
+    return Math.min(1, Math.max(0.05, n));
+  }
+  // 已读色（含透明度）。自定义色 + 自定透明度一起用；没自定义色但有透明度时，
+  // 从当前主题变量里取 rgb 再套用户透明度，保证「只调淡/调浓、不改主题色」也能生效。
+  function readMarkValue() {
+    const a = readAlpha();
+    if (current.readMarkColor) return hexToRgba(current.readMarkColor, a == null ? 0.3 : a);
+    if (a != null) {
+      try {
+        const c = getComputedStyle(document.body).getPropertyValue('--read-mark').trim();
+        const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (m) return 'rgba(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + a + ')';
+      } catch (e) { /* ignore */ }
+    }
+    return '';
+  }
+  // 供 adapters.js（EPUB iframe）取同一套标记色，避免两处换算不一致。
+  // 朗读色拆成底色(activeMark)与描边(activeLine)，都来自同一个 hex。
+  function markColors() {
+    return {
+      readMark: readMarkValue(),
+      pbMark: hexToRgba(current.pbMarkColor, 0.92),
+      activeMark: hexToRgba(current.activeMarkColor, 0.32),
+      activeLine: hexToRgba(current.activeMarkColor, 0.85)
+    };
+  }
+
   function apply() {
     document.body.dataset.theme = current.theme;
     document.body.dataset.font = current.font;
@@ -152,6 +200,20 @@ window.Settings = (function () {
     root.style.setProperty('--reader-line', (Number(current.line) / current.size).toFixed(2));
     root.style.setProperty('--reader-para', current.para + 'px');
     root.style.setProperty('--reader-margin', current.margin + 'px');
+    // 标记色写在 body 行内以覆盖主题变量；没自定义就移除行内值让主题变量生效。
+    // 已读色同时受「已读半透明」滑块影响（readMarkValue 内部读取当前透明度）。
+    const readOverride = readMarkValue();
+    const pbOverride = hexToRgba(current.pbMarkColor, 0.92);
+    const activeOverride = hexToRgba(current.activeMarkColor, 0.32);
+    const activeLineOverride = hexToRgba(current.activeMarkColor, 0.85);
+    if (readOverride) document.body.style.setProperty('--read-mark', readOverride);
+    else document.body.style.removeProperty('--read-mark');
+    if (pbOverride) document.body.style.setProperty('--pb-mark', pbOverride);
+    else document.body.style.removeProperty('--pb-mark');
+    if (activeOverride) document.body.style.setProperty('--active-mark', activeOverride);
+    else document.body.style.removeProperty('--active-mark');
+    if (activeLineOverride) document.body.style.setProperty('--active-line', activeLineOverride);
+    else document.body.style.removeProperty('--active-line');
     // 安卓外壳用原生占位条给状态栏留白，这里同步它的颜色，避免切主题后顶部仍是深色。
     if (window.ReaderTheme && window.ReaderTheme.setColors) {
       try {
@@ -166,6 +228,7 @@ window.Settings = (function () {
 
   return {
     load, save, set, setLocal, getVoiceRate, setVoiceRate, reset, apply, touch, updatedAt, isDeviceKey, shareable, applyRemote,
+    markColors,
     isMobile, defaultHost: () => MOBILE_HOST, mobileBase,
     get: () => current,
     defaults: () => Object.assign({}, DEFAULTS)

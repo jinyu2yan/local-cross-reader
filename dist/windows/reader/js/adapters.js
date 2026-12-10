@@ -1047,9 +1047,11 @@
     // 避免把正在读的下一句的蓝色一起抹掉导致蓝点留在上一句。
     const el = findUnitByText(root, index, text, idx);
     if (!el) return;
-    // 有预合成清单时，黄标只划在带下划线的句子上，三者严格关联；
-    // 全书没预合成（纯实时朗读）时保持原样，否则读完一整章一个黄标都没有。
-    if (prebuiltDoneTexts.length && !hasPrebuiltText(el.textContent)) return;
+    // 已读黄标只看「这句读没读过」，不依赖预合成清单。
+    // 以前这里要求「有下划线才划黄」，但整本书预合成清单是异步加载的：
+    // 朗读时清单还没回来 → 黄标正常画出；换句时清单加载完 → 重绘发现这句
+    // 不在清单里就把黄标抹掉，表现为「标完过一会/读下一句就消失」。
+    // 音频有没有预合成是「能否点读」的事（app.js 点句门槛），跟是否已读无关。
     el.classList.add('read');
     // 蓝色当前句保留到下一句 onStart 真正高亮时再换走：
     // 一句读完到下一句开始之间有间隔，提前清蓝会看着像还没读完就没了。
@@ -1064,16 +1066,14 @@
     // 不归一化就会整批匹配失败，切繁简后预合成下划线全丢。
     return canonForMatch(String(s == null ? '' : s).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim());
   }
-  // 语音标记（预合成下划线 + 已读黄标）的可见性：
-  // - 桌面端：只在 AI 朗读面板显示，其他面板正文保持干净。
-  // - 手机端：从朗读点「阅读」回正文仍显示（voiceMarks=1），已在正文再点「阅读」
-  //   退出朗读则清掉（voiceMarks=0 + ttsExited=1），既不留标记也不做整章归一化占性能。
-  // 手机首屏未进朗读时 voiceMarks 未置 1 → 不显示、不扫描，避免卡顿。
+  // 语音标记（预合成下划线 + 已读黄标）的可见性——只读 body 的 data-marks。
+  // data-marks 是显隐的唯一真相源，由 app.js 在「朗读/面板状态变化」时写入：
+  // 桌面进 AI 面板=on、离开=off；手机朗读中/回正文=on、退出朗读=off。
+  // 关键：改颜色/透明度这类纯样式动作不写 data-marks，也就不会改变黄标显隐。
+  // 这样「样式」与「是否显示标记」彻底分开，改色不再把黄标弄没。
   function marksVisible() {
-    if (document.body && document.body.dataset.ttsExited === '1') return false;
-    if (!document.body) return true;
-    if (document.body.dataset.mobileView) return document.body.dataset.voiceMarks === '1';
-    return document.body.dataset.panel === 'ai';
+    if (!document.body) return false;
+    return document.body.dataset.marks === 'on';
   }
   function applyPrebuiltDone(root, texts) {
     if (!root) return;
@@ -1172,8 +1172,9 @@
         if (wanted.size) {
           const units = root.querySelectorAll('.tts-unit[data-tts]');
           units.forEach(el => {
-            // 已读黄标与下划线严格关联：没音频的句子不划黄
-            if (wanted.has(norm(el.textContent)) && (!prebuiltDoneTexts.length || hasPrebuiltText(el.textContent))) {
+            // 已读黄标只看文本是否在已读记录里，不要求这句有预合成下划线；
+            // 否则清单异步加载回来后重绘会把实时读过、没音频的句子黄标抹掉。
+            if (wanted.has(norm(el.textContent))) {
               el.classList.add('read');
             }
           });
@@ -2057,6 +2058,35 @@
               try { if (window.readerOnSelection) window.readerOnSelection(); } catch (e) { /* ignore */ }
             });
           }
+          // Windows 放大镜跟随键盘焦点：点 EPUB 正文会让焦点进 iframe 内部文档，
+          // 主文档的 focusin 委托抓不到 iframe 内部的焦点转移。在 iframe 文档里也挂一个，
+          // 元素一拿到焦点就同步 blur（打字用的输入框/可编辑区除外，避免打断输入）。
+          // 正文高亮/朗读定位靠 class 与 scroll，不依赖焦点；空格/倍速由下面的 keydown 桥接
+          // 兜底，焦点回 body 后走主文档监听，两条路都通（真实键盘事件已验证）。
+          if (doc && doc.documentElement && !doc.documentElement.dataset.focusHook) {
+            doc.documentElement.dataset.focusHook = '1';
+            doc.addEventListener('focusin', e => {
+              const el = e.target;
+              if (!el || el === doc.body || el === doc.documentElement) return;
+              const typing = window.readerIsTypingTarget;
+              if (typing ? typing(el) : (el && el.closest && el.closest('textarea, [contenteditable="true"]'))) return;
+              try { if (typeof el.blur === 'function') el.blur(); } catch (err) { /* ignore */ }
+            }, true);
+          }
+          // 关键补充：点 EPUB 正文时，焦点常常落在 <iframe> 元素本身（不是它内部的文档元素），
+          // 这时 focusin 既不冒泡到主 document、内部文档的 focusin 也抓不到——主文档的
+          // focusin 委托与上面的内部钩子都会漏掉，iframe 一直持有焦点，Windows 放大镜就
+          // 跟着盯住正文当前句。这里直接给 iframe 元素挂 focus，一被聚焦就同步 blur 掉，
+          // 焦点回 body（朗读/空格走主文档 keydown 桥接，不依赖 iframe 焦点）。
+          // dataset 标记在新 iframe 上天然不存在，换章重建后会自动重新挂。
+          try {
+            if (frame && !frame.dataset.iframeFocusGuard) {
+              frame.dataset.iframeFocusGuard = '1';
+              frame.addEventListener('focus', () => {
+                try { if (typeof frame.blur === 'function') frame.blur(); } catch (err) { /* ignore */ }
+              });
+            }
+          } catch (err) { /* ignore */ }
           // iframe 内的键盘事件同样不冒泡到主文档：焦点在 EPUB 正文时，空格控制
           // 朗读播放/暂停、a/s/d/g/r 调倍速。桥接到 app.js 暴露的同一套逻辑，
           // 保证侧栏/正文行为一致。
@@ -2108,13 +2138,39 @@
     applyTheme() {
       const doc = this.contentDocument();
       if (!doc || !doc.head) return;
+      // 把主文档的标记显隐真相同步到 iframe 根，供上面固定的 data-marks 规则使用。
+      // 只是复制属性值，不含任何判定——改色/透明度时主文档 data-marks 没变，这里照抄即可。
+      try {
+        if (doc.documentElement) doc.documentElement.dataset.marks =
+          (document.body && document.body.dataset.marks === 'on') ? 'on' : 'off';
+      } catch (e) { /* ignore */ }
+      // 标记色与 styles.css 的 --read-mark/--pb-mark/--active-mark/--active-line 一一对应：
+      // EPUB 正文在 iframe 里读不到主文档变量，这里内置一份同样的值，避免两处颜色对不上。
       const themes = {
-        dark: { bg: '#14161a', text: '#ffffff', link: '#8ab4f8', track: '#1a1d22', thumb: '#4a525e' },
-        light: { bg: '#ffffff', text: '#22262c', link: '#0b57d0', track: '#f0f1f3', thumb: '#c4c9d1' },
-        sepia: { bg: '#f4ecd8', text: '#4a3f2f', link: '#8a5a2b', track: '#eaddc0', thumb: '#c8b48c' }
+        dark: { bg: '#14161a', text: '#ffffff', link: '#8ab4f8', track: '#1a1d22', thumb: '#4a525e',
+          readMark: 'rgba(255,213,59,.22)', pbMark: 'rgba(52,199,148,.9)', activeMark: 'rgba(90,150,255,.32)', activeLine: 'rgba(90,150,255,.85)' },
+        light: { bg: '#ffffff', text: '#22262c', link: '#0b57d0', track: '#f0f1f3', thumb: '#c4c9d1',
+          readMark: 'rgba(250,193,42,.36)', pbMark: 'rgba(13,148,110,.9)', activeMark: 'rgba(37,99,235,.18)', activeLine: 'rgba(37,99,235,.8)' },
+        sepia: { bg: '#f4ecd8', text: '#4a3f2f', link: '#8a5a2b', track: '#eaddc0', thumb: '#c8b48c',
+          readMark: 'rgba(214,158,46,.3)', pbMark: 'rgba(74,124,76,.9)', activeMark: 'rgba(154,107,47,.18)', activeLine: 'rgba(154,107,47,.85)' },
+        ink: { bg: '#1b2430', text: '#e8edf4', link: '#7db1f5', track: '#1b2430', thumb: '#4b5c70',
+          readMark: 'rgba(245,205,90,.24)', pbMark: 'rgba(72,207,160,.92)', activeMark: 'rgba(125,177,245,.3)', activeLine: 'rgba(125,177,245,.88)' },
+        paper: { bg: '#fbfaf6', text: '#2b2b29', link: '#3a6ea5', track: '#f2f1eb', thumb: '#c6c2b6',
+          readMark: 'rgba(240,190,55,.34)', pbMark: 'rgba(24,138,100,.9)', activeMark: 'rgba(58,110,165,.17)', activeLine: 'rgba(58,110,165,.8)' },
+        night: { bg: '#000000', text: '#e6e6e6', link: '#79a6ff', track: '#0d0d0f', thumb: '#3a3d45',
+          readMark: 'rgba(240,200,70,.26)', pbMark: 'rgba(60,205,155,.95)', activeMark: 'rgba(121,166,255,.32)', activeLine: 'rgba(121,166,255,.9)' }
       };
       const settings = Settings.get();
-      const t = themes[settings.theme] || themes.dark;
+      // 克隆一份再改，避免把用户自定义色写回 themes 常量表、污染其它主题。
+      const t = Object.assign({}, themes[settings.theme] || themes.dark);
+      // 已读/预合成/朗读三色各自独立、固定，优先于主题默认。
+      try {
+        const custom = window.Settings && Settings.markColors ? Settings.markColors() : null;
+        if (custom && custom.readMark) t.readMark = custom.readMark;
+        if (custom && custom.pbMark) t.pbMark = custom.pbMark;
+        if (custom && custom.activeMark) t.activeMark = custom.activeMark;
+        if (custom && custom.activeLine) t.activeLine = custom.activeLine;
+      } catch (e) { /* 老版本 Settings 没有 markColors，忽略 */ }
       const fontMap = {
         system: '-apple-system,"Segoe UI","Microsoft YaHei",sans-serif',
         serif: '"SimSun","Songti SC",Georgia,serif',
@@ -2152,17 +2208,16 @@
         '::-webkit-scrollbar-track{background:transparent!important;}' +
         '::-webkit-scrollbar-thumb{background:transparent!important;border:0!important;}' +
         '* {scrollbar-width:none!important;-ms-overflow-style:none!important;}' +
-        '.tts-unit.active,.tts-unit.read.active{background:rgba(90,150,255,.32)!important;border-radius:3px!important;box-shadow:0 0 0 1px rgba(90,150,255,.85)!important;}' +
-        '.tts-unit.read{background:linear-gradient(transparent 52%,rgba(255,213,59,.45) 52%)!important;border-radius:2px!important;}' +
-        '.tts-unit.pb-done{box-shadow:inset 0 -2px 0 rgba(16,185,129,.85)!important;border-radius:2px!important;}' +
-        '.tts-unit.pb-done.active{background:rgba(90,150,255,.32)!important;box-shadow:0 0 0 1px rgba(90,150,255,.85),inset 0 -2px 0 rgba(16,185,129,.85)!important;}' +
-        (!marksVisible()
-          // 语音标记不可见时（桌面非 AI 面板 / 手机已退出朗读）：黄标、绿线都不显示。
-          // 手机朗读中点「阅读」回正文 voiceMarks=1，仍显示标记，这里不注入隐藏规则。
-          // 朗读高亮(.active)的蓝框不受影响。
-          ? '.tts-unit.read:not(.active){background:none!important;}' +
-            '.tts-unit.pb-done:not(.active){box-shadow:none!important;}'
-          : '');
+        '.tts-unit.active,.tts-unit.read.active{background:' + t.activeMark + '!important;border-radius:3px!important;box-shadow:0 0 0 1px ' + t.activeLine + '!important;}' +
+        '.tts-unit.read{background:linear-gradient(transparent 46%,' + t.readMark + ' 62%)!important;border-radius:3px!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
+        '.tts-unit.pb-done{box-shadow:inset 0 -2px 0 ' + t.pbMark + '!important;border-radius:2px!important;}' +
+        '.tts-unit.pb-done.active{background:' + t.activeMark + '!important;box-shadow:0 0 0 1px ' + t.activeLine + ',inset 0 -2px 0 ' + t.pbMark + '!important;}' +
+        // 显隐只认 iframe 根上的 data-marks（由 applyTheme 开头从主文档同步过来），
+        // 不再在这里调 marksVisible() 重判：改颜色/透明度也会走 applyTheme，
+        // 若在这里判定，用户停在非 AI 面板改色时就会把黄标一起隐藏掉。
+        // 规则本身恒定存在，靠属性开关，样式改动不影响显隐。
+        'html[data-marks="off"] .tts-unit.read:not(.active){background:none!important;}' +
+        'html[data-marks="off"] .tts-unit.pb-done:not(.active){box-shadow:none!important;}';
       // 书籍自带 CSS 常用 .chapter a{color:#000!important} 等高优先级规则，
       // 会压过上面注入的 a{...}!important。直接给每个链接写 inline !important
       // （CSS 中优先级最高），并让链接内子元素继承，确保各主题下都能正确着色。

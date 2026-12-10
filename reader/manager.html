@@ -24,6 +24,21 @@
     --border:#d6c39c; --accent:#9a6b2f; --accent-soft:rgba(154,107,47,.2);
     --danger:#b4473f; --success:#6b7f3a; --warning:#9a6b2f;
   }
+  body[data-theme="ink"] {
+    --bg:#1b2430; --panel:#232f3d; --panel-2:#2c3a4a; --text:#e8edf4; --muted:#9fb0c4;
+    --border:#354455; --accent:#7db1f5; --accent-soft:rgba(125,177,245,.22);
+    --danger:#f0837a; --success:#5fd0a0; --warning:#f2cf6a;
+  }
+  body[data-theme="paper"] {
+    --bg:#fbfaf6; --panel:#f2f1eb; --panel-2:#e9e7df; --text:#2b2b29; --muted:#6d6c66;
+    --border:#dcd9cf; --accent:#3a6ea5; --accent-soft:rgba(58,110,165,.16);
+    --danger:#c0453c; --success:#2f8a5b; --warning:#a8812c;
+  }
+  body[data-theme="night"] {
+    --bg:#000000; --panel:#0d0d0f; --panel-2:#17181c; --text:#e6e6e6; --muted:#9599a1;
+    --border:#26282e; --accent:#79a6ff; --accent-soft:rgba(121,166,255,.24);
+    --danger:#e8655d; --success:#4ecb8f; --warning:#e8c454;
+  }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
@@ -119,7 +134,7 @@
     var raw = localStorage.getItem('reader.settings') || localStorage.getItem('settings') || '';
     var obj = raw ? JSON.parse(raw) : {};
     var theme = (obj && (obj.theme || (obj.settings && obj.settings.theme))) || 'dark';
-    if (['dark', 'light', 'sepia'].indexOf(theme) < 0) theme = 'dark';
+    if (['dark', 'light', 'sepia', 'ink', 'paper', 'night'].indexOf(theme) < 0) theme = 'dark';
     document.body.dataset.theme = theme;
   } catch (e) { document.body.dataset.theme = 'dark'; }
 
@@ -157,8 +172,13 @@
       alive.length ? labels.join('、') : '按需加载中');
 
     var eng = [];
-    if (e.gptLoading) eng.push('<span class="warn">引擎加载中…</span>');
-    else if (e.gptReady || e.gptV4Ready) eng.push('就绪');
+    var loadingVoices = e.gptLoadingVoices || [];
+    if (loadingVoices.length) {
+      // 专属音色正在加载：说清楚是哪个音色，别笼统说「引擎加载」
+      eng.push('<span class="warn">音色加载中…（' + loadingVoices.map(function (v) { return v.name; }).join('、') + '）</span>');
+    } else if (e.gptLoadingEngine || e.gptLoading) {
+      eng.push('<span class="warn">引擎加载中…</span>');
+    } else if (e.gptReady || e.gptV4Ready) eng.push('就绪');
     else eng.push('空闲（按需加载）');
     $('s-engine').innerHTML = eng.join(' ');
   }
@@ -218,8 +238,9 @@
       var meta = [];
       if (j.total) meta.push(j.done + ' / ' + j.total + ' 句');
       if (j.errors) meta.push('<span class="warn">' + j.errors + ' 处错误</span>');
-      if (j.engineLoading) meta.push('<span class="warn">加载语音引擎中…</span>');
-      meta.push('音色 ' + (j.voice || '—'));
+      if (j.loadingVoice) meta.push('<span class="warn">音色加载中…（' + j.loadingVoice + '）</span>');
+      else if (j.engineLoading) meta.push('<span class="warn">加载语音引擎中…</span>');
+      meta.push('音色 ' + (j.voiceName || j.voice || '—'));
       html += '<div class="job">' +
         '<div class="job-head">' +
           '<span class="job-title" title="' + escapeAttr(j.bookName || '') + '">' + escapeHtml(j.bookName || j.bookId || '未命名') + '</span>' +

@@ -4,7 +4,7 @@
   // 窗口外一律按「最后真实操作时间」判断谁赢，不再额外偏袒本机。
   const appBootAt = Date.now();
   // 版本号与 android/app/build.gradle 保持一致，通用设置末尾直接显示。
-  const APP_VERSION = { code: 266, name: '3.158' };
+  const APP_VERSION = { code: 286, name: '3.178' };
   const $ = selector => document.querySelector(selector);
   const $$ = selector => Array.from(document.querySelectorAll(selector));
 
@@ -540,6 +540,27 @@
 
   // 主题变化后，让正文里书籍自带的深色文字重新按新主题判断：
   // EPUB 由 adapter.applyTheme() 内部处理，TXT/MOBI 渲染在主文档，这里兜底重算。
+  // 语音标记显隐的唯一入口：只由「朗读/面板状态」决定，写在 body 的 data-marks 上。
+  // 与标记颜色/透明度（纯样式）彻底分开——改色不会调用本函数，黄标就不会被弄没。
+  // - 桌面：进 AI 朗读面板=on，离开=off
+  // - 手机：朗读中/从朗读回正文(voiceMarks=1)=on，退出朗读(ttsExited=1)=off
+  function syncMarksVisibility() {
+    if (!document.body) return;
+    let visible;
+    if (document.body.dataset.ttsExited === '1') visible = false;
+    else if (document.body.dataset.mobileView) visible = document.body.dataset.voiceMarks === '1';
+    else visible = document.body.dataset.panel === 'ai';
+    document.body.dataset.marks = visible ? 'on' : 'off';
+    // EPUB 正文在 iframe 里，同步根属性；applyTheme 也会抄一次，这里补即时生效。
+    try {
+      if (adapter && adapter.contentDocument) {
+        const d = adapter.contentDocument();
+        if (d && d.documentElement) d.documentElement.dataset.marks = visible ? 'on' : 'off';
+      }
+    } catch (e) { /* ignore */ }
+  }
+  window.readerSyncMarksVisibility = syncMarksVisibility;
+
   function applyThemeToContent() {
     if (adapter && adapter.applyTheme) adapter.applyTheme();
     const content = $('#content');
@@ -578,11 +599,23 @@
     // 保留显示；退出朗读时由 clearReadingHighlights(full) 清掉。桌面端不看这个标志。
     if (name === 'ai') document.body.dataset.voiceMarks = '1';
     document.body.dataset.panel = name;
+    syncMarksVisibility();
     $$('.tab').forEach(tab => tab.classList.toggle('active', tab.dataset.panel === name));
     $$('.panel').forEach(panel => panel.classList.toggle('active', panel.dataset.panel === name));
     if (name === 'ai') requestAnimationFrame(updateAiTopHeight);
     if (name === 'ai') { refreshVoices(); refreshChapterProgress(); refreshPrebuiltDoneMarks(); refreshPrebuiltChapterView(true); }
-    if (name === 'sync') refreshRemoteList();
+    if (name === 'sync') {
+      // 进同步面板就主动探测一次电脑连接并更新徽标：不依赖后台同步循环，
+      // 更不需要先打开同一本书。用户原来以为「两端都打开同一本才能连上」，
+      // 其实就是徽标一直停在「未连接」造成的误会——书库/下载本来就与当前书无关。
+      if (Sync && Sync.ping) {
+        Promise.resolve(Sync.ping()).then(ok => {
+          const badge = $('#sync-status');
+          if (badge && ok) badge.textContent = '已连接';
+        }).catch(() => {});
+      }
+      refreshRemoteList();
+    }
     if (name === 'library') syncLibraryOnDemand(); // 进书架当场按需同步一次（低频，节流）
     if (name === 'bookmarks') renderBookmarks();
     if (name === 'history') renderHistory();
@@ -623,6 +656,9 @@
   }
   // 朗读按钮：开始/暂停合并为一个切换键，按当前状态高亮；停止单独一个。
   function setTtsButtons(mode) {
+    // 明确停止后下次点朗读仍从第一句开始；只有「跳到最后已读」这类
+    // 主动指定当前句的动作才会重新设置 pendingTtsStartIndex。
+    if (mode === 'stop') pendingTtsStartIndex = -1;
     const toggle = $('#tts-playpause');
     if (toggle) {
       // UI规范：图标走 SVG symbol，文字单独放 .js-ttslabel，避免 emoji 撑高按钮
@@ -672,6 +708,9 @@
   let ttsCurLocal = -1;  // 当前句在本章内的序号（0 起），状态栏有空位时显示「第 N/M 句」
   let ttsCurLocalTotal = -1; // 本章总句数，配合 ttsCurLocal 显示「第 N/M 句」
   let ttsCurChapter = -1; // 当前句所在章，供「当前句之后设为未读」定位
+  // 「跳到最后已读」/开书恢复：正文已把某句画成当前句，这个游标决定下次点
+  // 「继续朗读」从哪句起读。-1 表示按原行为从第一句开始。
+  let pendingTtsStartIndex = -1;
 
   // 把「前台朗读」和「后台预合成」两段拼成一条状态栏文案。
   // 主 highlight（圆点颜色/忙碌态）取前台朗读优先，朗读空闲时才用后台态。
@@ -807,6 +846,7 @@
       // 退出朗读：语音标记（下划线+黄标）一并关掉，后续正文页不再做整章匹配。
       document.body.dataset.voiceMarks = '';
     }
+    syncMarksVisibility();
     // 退出朗读时一并撤掉临时留白，正文回到真实高度（滚轮纯原生）
     if (window.readerFollowReset) window.readerFollowReset();
     try {
@@ -837,6 +877,7 @@
     // 扫描都只看 dataset.panel，留着 ai 会让预合成绿线匹配与全书遍历在正文里继续跑。
     if (name === 'reader') {
       document.body.dataset.panel = 'reader';
+      syncMarksVisibility();  // voiceMarks=1 时回正文仍显示标记；退出朗读(ttsExited)则关
       // 从朗读回正文且语音标记仍开着：重套一次标记（EPUB 的 iframe 需要重注入样式，
       // 否则切回后绿线/黄标不出现）。未进过朗读（voiceMarks 空）则不碰，避免开销。
       if (document.body.dataset.voiceMarks === '1') {
@@ -878,6 +919,40 @@
         mobileShow(btn.getAttribute('data-panel'));
       };
     });
+  }
+
+  // 右上角「更多」菜单：电脑和手机共用。被收进菜单的搜索/贴合按钮仍留在顶栏、
+  // 保留原事件绑定，只是 CSS 隐藏；菜单项点一下就转调对应按钮的 click。
+  function bindTopMore() {
+    const btn = $('#btn-topmore');
+    const menu = $('#topmore-menu');
+    if (!btn || !menu) return;
+    const close = () => menu.classList.add('hidden');
+    btn.onclick = e => {
+      e.stopPropagation();
+      const sheet = $('#more-sheet'); if (sheet) sheet.classList.add('hidden');
+      menu.classList.toggle('hidden');
+    };
+    menu.addEventListener('click', e => e.stopPropagation());
+    document.addEventListener('click', close);
+
+    const jump = $('#menu-jump-read');
+    if (jump) jump.onclick = () => { close(); jumpToLastRead(); };
+    const search = $('#menu-search');
+    if (search) search.onclick = () => {
+      close();
+      const orig = $('#btn-search'); if (orig) orig.click();
+      // 电脑端搜索面板可能被更靠前的面板盖住，确保它在正文上方可见。
+      const bar = $('#search-bar'); if (bar) bar.classList.remove('hidden');
+    };
+    // 贴合窗口只在 Windows 壳里有意义：和顶栏原按钮一样按平台显示。
+    const fit = $('#menu-fit-window');
+    const isWinShell = window.__READER_PLATFORM__ === 'win' ||
+      !!(window.chrome && window.chrome.webview);
+    if (fit && isWinShell) {
+      fit.classList.add('win-visible');
+      fit.onclick = () => { close(); const orig = $('#btn-fit-window'); if (orig) orig.click(); };
+    }
   }
 
   // 手机端「一键更新」：两个来源——GitHub Releases（公网，随时可用）与电脑 8766（局域网）。
@@ -1357,9 +1432,11 @@
     await refreshTtsUnits();
     // 阅读进度恢复到章内句子：上次 AI 朗读到哪一句，就定位到哪一句
     const last = window.ReadMarks && ReadMarks.getLast(book.id);
-    if (last && adapter.chapterIndex === last.chapter && adapter.highlight) {
-      try { await adapter.highlight(last.index, true); } catch (e) { /* ignore */ }
-      if (TTS.seek) TTS.seek(last.index);
+    if (last && adapter.chapterIndex === last.chapter) {
+      if (adapter.highlight) {
+        try { await adapter.highlight(last.index, true, last.text); } catch (e) { /* ignore */ }
+      }
+      setTtsResumeUnit(last.index, last.text);
     }
     updateLocation();
     await renderLibrary();
@@ -1370,6 +1447,7 @@
 
   async function refreshTtsUnits() {
     if (!adapter) return;
+    pendingTtsStartIndex = -1; // 换章/换书重建队列后，旧的待起读句不再有效
     const units = await adapter.getUnits();
     currentUnits = units || [];
     // 朗读队列默认带上下一章，切章无需等待；勾选「仅朗读本页」时只装当前章，
@@ -1575,7 +1653,7 @@
   // 以前滚动时进度不写，只有关书那一下才存（且锚点算错），重开就回章首。
   // 适配器在这两种容器上把滚动转发到这里。
   window.readerOnScroll = () => {
-    updateCustomScrollbar();
+    updateCustomScrollbar(true);
     if (!adapter || Settings.get().mode !== 'scroll') return;
     // 用户真的在滚（不是程序恢复）才算本机活动、解除保护。
     if (!adapter._settingScroll) restoringGuardUntil = 0;
@@ -1588,6 +1666,7 @@
   const sb = $('#custom-scrollbar');
   const sbThumb = sb && sb.querySelector('.thumb');
   let sbDragging = false, sbStartY = 0, sbStartTop = 0;
+  let sbFadeTimer = null;  // 手机端滚动条停手后淡出；拖动期间不淡出
 
   function scrollStateForBar() {
     if (!adapter) return null;
@@ -1606,9 +1685,9 @@
     return null;
   }
 
-  function updateCustomScrollbar() {
+  function updateCustomScrollbar(fromScroll) {
     if (!sb || !sbThumb) return;
-    if (isMobileUi()) { sb.classList.remove('visible', 'dragging'); return; }
+    const mobile = isMobileUi();
     const s = scrollStateForBar();
     if (!s || s.max <= 1 || !s.client || !s.scrollHeight) {
       sb.classList.remove('visible', 'dragging');
@@ -1620,7 +1699,24 @@
     const ratio = Math.max(0, Math.min(1, s.top / s.max));
     sbThumb.style.height = thumbH + 'px';
     sbThumb.style.transform = 'translateY(' + Math.round(ratio * maxTop) + 'px)';
-    sb.classList.add('visible');
+    // 手机端：只有真的在滚动(fromScroll)或拖动时才显形，并重置淡出计时；
+    // renderLocation 等被动刷新只更新滑块位置、不动 visible（否则紧接着滚动事件
+    // 调的 updateLocation→renderLocation 会把刚显示的滚动条立刻清掉）。
+    // 桌面端沿用原来的常显（CSS 里只有手机才设 opacity:0 过渡）。
+    if (mobile) {
+      if (fromScroll || sbDragging) {
+        sb.classList.add('visible');
+        clearTimeout(sbFadeTimer);
+        if (!sbDragging) {
+          sbFadeTimer = setTimeout(() => {
+            if (!sbDragging) sb.classList.remove('visible');
+          }, 1600);
+        }
+      }
+      // 被动刷新：不碰 visible 类，淡出只由上面的计时器负责。
+    } else {
+      sb.classList.add('visible');
+    }
   }
 
   function scrollToBarRatio(ratio, s) {
@@ -1628,7 +1724,7 @@
     const top = Math.max(0, Math.min(s.max, Math.round(ratio * s.max)));
     try { s.el.scrollTo({ top, left: s.el.scrollLeft || 0, behavior: 'auto' }); }
     catch (e) { s.el.scrollTop = top; }
-    updateCustomScrollbar();
+    updateCustomScrollbar(true);
   }
 
   function barRatioFromEvent(e, s) {
@@ -1667,9 +1763,87 @@
       sbDragging = false;
       sb.classList.remove('dragging');
       try { sb.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      // 手机端拖完松手后重新开始倒计时淡出，别让停留时的 visible 一直挂着。
+      if (isMobileUi()) {
+        clearTimeout(sbFadeTimer);
+        sbFadeTimer = setTimeout(() => sb.classList.remove('visible'), 1600);
+      }
     };
     sb.addEventListener('pointerup', endDrag);
     sb.addEventListener('pointercancel', endDrag);
+  }
+
+  // 把「当前句」真正落到朗读游标上：正文高亮和 TTS.index 必须指同一句。
+  // 否则跳到最后已读后画面是那句，点「继续朗读」却从本章第一句重新开始。
+  function setTtsResumeUnit(localIndex, text) {
+    if (!window.TTS) return -1;
+    const st = TTS.state ? TTS.state() : {};
+    const norm = s => String(s || '').replace(/\s+/g, '').trim();
+    const targetIndex = Number(localIndex) || 0;
+    const targetText = norm(text);
+    let unit = null, found = -1;
+    const units = currentUnits || [];
+    // 朗读队列 = 当前章 + 下一章，currentUnits 的下标就是队列下标；
+    // 先按「章内序号 + 文本」找，文本对不上时退到纯文本，最后才用序号。
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (!u) continue;
+      const li = u.localIndex !== undefined ? u.localIndex : u.index;
+      if (Number(li) === targetIndex && (!targetText || norm(u.text) === targetText)) {
+        unit = u; found = i; break;
+      }
+    }
+    if (found < 0 && targetText) {
+      for (let i = 0; i < units.length; i++) {
+        if (units[i] && norm(units[i].text) === targetText) { unit = units[i]; found = i; break; }
+      }
+    }
+    const global = found >= 0 ? found : Math.max(0, Math.min(targetIndex, (st.total || targetIndex + 1) - 1));
+    pendingTtsStartIndex = global;
+    if (TTS.seek) TTS.seek(global);
+    ttsCurIndex = global;
+    ttsCurTotal = st.total || 0;
+    ttsCurLocal = unit && Number.isFinite(unit.localIndex) ? unit.localIndex : targetIndex;
+    ttsCurLocalTotal = unit && Number.isFinite(unit.localTotal) ? unit.localTotal : -1;
+    ttsCurChapter = unit && Number.isFinite(unit.chapter) ? unit.chapter : (adapter ? adapter.chapterIndex : -1);
+    ttsCurrentText = unit && unit.text ? unit.text : (text || '');
+    refreshStepButtons();
+    return global;
+  }
+
+  // 跳到当前章「最后一句已读」的位置。已读按「章 → 章内句索引」存（见 readmarks.js），
+  // 取本章已读里句索引最大的那条，按文本精确落到正文（EPUB 可能跨多个物理页，先翻到
+  // 那一页再高亮）。翻页模式按整章算、不看当前物理页内的页数；滚动模式滚到那句。
+  async function jumpToLastRead() {
+    if (!currentBook || !adapter) { toast('请先打开一本书'); return; }
+    const chapter = adapter.chapterIndex;
+    const marks = (window.ReadMarks && ReadMarks.getChapter(currentBook.id, chapter)) || [];
+    if (!marks.length) { toast('本章还没有已读的句子'); return; }
+    // getChapter 按存的顺序返回，不保证有序；按 index 取最大的才是「最后读到的」。
+    let target = marks[0];
+    for (const m of marks) {
+      if ((Number(m.index) || 0) > (Number(target.index) || 0)) target = m;
+    }
+    const index = Number(target.index) || 0;
+    const text = String(target.text || '');
+    if (adapter.ensureUnitVisible) {
+      try { await adapter.ensureUnitVisible({ localIndex: index, index, text, chapter }); }
+      catch (e) { /* 翻页失败也要继续尝试高亮 */ }
+    }
+    if (adapter.highlight) {
+      try { await adapter.highlight(index, false, text); } catch (e) { /* ignore */ }
+    }
+    // 显示已经是当前句的样子，就把朗读游标一并停到这句；下次点
+    // 「继续朗读」从这句起读，而不是回到本章第一句。
+    const st = TTS.state ? TTS.state() : {};
+    if (st.playing) {
+      const wasPaused = !!st.paused;
+      TTS.stop();
+      setTtsButtons(wasPaused ? 'pause' : 'stop');
+    }
+    setTtsResumeUnit(index, text);
+    updateLocation();
+    toast('已跳到本章最后已读位置');
   }
 
   function updateLocation() {
@@ -2605,12 +2779,9 @@
     // 空操作，焦点仍留在滑块上，放大镜就跟着跳——这是之前时好时坏的根因。
     inputs.forEach(el => {
       if (!el) return;
+      // 不进 Tab 序列；鼠标点击的焦点由全局 mousedown 事前拦截（见下方焦点治理），
+      // 键盘/程序触发的偶发焦点由全局 focusin 兜底 blur。
       el.tabIndex = -1;
-      el.addEventListener('focus', () => {
-        requestAnimationFrame(() => {
-          if (document.activeElement === el) el.blur();
-        });
-      });
     });
     const render = v => {
       inputs.forEach(el => { if (el) el.value = rateToSlider(v); });
@@ -2754,7 +2925,12 @@
       if (!box.classList.contains('hidden')) applyPos({ x: box.offsetLeft, y: box.offsetTop });
     });
 
-    window.addEventListener('reader-settings-applied', () => render(Settings.get().playbackRate || 100));
+    window.addEventListener('reader-settings-applied', () => {
+      render(Settings.get().playbackRate || 100);
+      // 远端同步/重置后，取色器显示值跟最新设置走（定义与否由 window 钩子兜底）。
+      try { if (window.readerSyncMarkInputs) window.readerSyncMarkInputs(); } catch (e) { /* ignore */ }
+      try { applyThemeToContent(); } catch (e) { /* ignore */ }
+    });
   }
 
   function bindSettings() {
@@ -2766,6 +2942,66 @@
       ['localAiUrl', '#set-local-ai-url'],
       ['aiUrl', '#set-ai-url'], ['aiKey', '#set-ai-key']
     ];
+    // 标记色：留空=跟随当前主题配套色，取色器选色即单独覆盖；切主题回到该主题配套色。
+    // 「自定义」按钮把当前显示的配色（跟随主题时就是主题色）固化为自定义起点，之后可各自再改。
+    const readColorEl = $('#set-read-mark-color');
+    const activeColorEl = $('#set-active-mark-color');
+    const pbColorEl = $('#set-pb-mark-color');
+    const customBtn = $('#btn-mark-color-custom');
+    const readAlphaEl = $('#set-read-alpha');
+    const readAlphaVal = $('#set-read-alpha-val');
+    // 从当前 CSS 变量取配套色，让取色器在「跟随主题」时显示真实的主题色。
+    const markRgb = (cssVar, fallback) => {
+      const c = getComputedStyle(document.body).getPropertyValue(cssVar).trim();
+      const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      return m ? '#' + [m[1],m[2],m[3]].map(x => (+x).toString(16).padStart(2,'0')).join('') : fallback;
+    };
+    // 从 --read-mark 读取当前透明度（0~1），用于「自定义」沿用当前浓度及滑块回显。
+    const markAlpha = () => {
+      const c = getComputedStyle(document.body).getPropertyValue('--read-mark').trim();
+      const m = c.match(/rgba?\(\d+,\s*\d+,\s*\d+,\s*([\d.]+)/);
+      return m ? Number(m[1]) : 0.3;
+    };
+    const syncMarkInputs = () => {
+      const s = Settings.get();
+      if (readColorEl) readColorEl.value = s.readMarkColor || markRgb('--read-mark', '#ffd53b');
+      if (activeColorEl) activeColorEl.value = s.activeMarkColor || markRgb('--active-mark', '#5a96ff');
+      if (pbColorEl) pbColorEl.value = s.pbMarkColor || markRgb('--pb-mark', '#34c794');
+      const a = s.readMarkAlpha;
+      const pct = Math.round((a == null ? markAlpha() : Number(a)) * 100);
+      if (readAlphaEl) readAlphaEl.value = String(pct);
+      if (readAlphaVal) readAlphaVal.textContent = pct + '%';
+      const customized = !!(s.readMarkColor || s.activeMarkColor || s.pbMarkColor || a != null);
+      if (customBtn) customBtn.classList.toggle('is-active', customized);
+    };
+    const applyMark = (key, val) => {
+      Settings.set(key, val);
+      Settings.apply();          // TXT/MOBI 主文档变量
+      applyThemeToContent();     // EPUB iframe 重新注入
+      schedulePushState();       // 双端同步
+    };
+    // 「自定义」：沿用当前显示的三种颜色（含透明度）固化为自定义值，之后可各自修改。
+    const useCustomMarks = () => {
+      Settings.set('readMarkColor', markRgb('--read-mark', '#ffd53b'));
+      Settings.set('activeMarkColor', markRgb('--active-mark', '#5a96ff'));
+      Settings.set('pbMarkColor', markRgb('--pb-mark', '#34c794'));
+      Settings.set('readMarkAlpha', Number(markAlpha().toFixed(2)));
+      Settings.apply();
+      applyThemeToContent();
+      schedulePushState();
+      syncMarkInputs();
+      toast('已沿用当前配色，可各自修改三种颜色');
+    };
+    if (customBtn) customBtn.addEventListener('click', useCustomMarks);
+    if (readColorEl) readColorEl.addEventListener('input', () => applyMark('readMarkColor', readColorEl.value));
+    if (activeColorEl) activeColorEl.addEventListener('input', () => applyMark('activeMarkColor', activeColorEl.value));
+    if (pbColorEl) pbColorEl.addEventListener('input', () => applyMark('pbMarkColor', pbColorEl.value));
+    if (readAlphaEl) readAlphaEl.addEventListener('input', () => {
+      applyMark('readMarkAlpha', Number(readAlphaEl.value) / 100);
+      syncMarkInputs();
+    });
+    syncMarkInputs();
+    window.readerSyncMarkInputs = syncMarkInputs;
     const autoSyncEl = $('#set-auto-sync');
     if (autoSyncEl) {
       autoSyncEl.checked = Settings.get().autoSync !== false;
@@ -2915,7 +3151,14 @@
             refreshVoices();
           });
         }
-        if (key === 'theme') applyThemeToContent();
+        if (key === 'theme') {
+          // 标记色是独立的一套：用户没自定义时取色器显示当前主题配套色，一旦自定义过就固定保留，
+          // 切主题不再清掉覆盖色（否则自定义色换过去又换回来）。这里只重注入 iframe 样式并回显控件。
+          Settings.apply();
+          applyThemeToContent();
+          syncMarkInputs();
+          schedulePushState();
+        }
         if (key === 'font') recordLookChange('font', el.value);
         if (key === 'txtEncoding') {
           toast(el.value ? '已设为「' + el.options[el.selectedIndex].text + '」，重新打开该 TXT 生效' : '已恢复自动识别，重新打开该 TXT 生效');
@@ -3092,6 +3335,7 @@
       const onlyChapterEl = $('#set-only-chapter'); if (onlyChapterEl) onlyChapterEl.checked = fresh.onlyCurrentChapter === true;
       if (adapter) { adapter.setMode(fresh.mode); adapter.applyLayout && adapter.applyLayout(); }
       if (window.TTS && TTS.setPlaybackRate) TTS.setPlaybackRate(fresh.playbackRate || 100);
+      try { syncMarkInputs(); } catch (e) { /* ignore */ }
       try { window.dispatchEvent(new CustomEvent('reader-settings-applied')); } catch (e) { /* ignore */ }
       refreshVoices();
       schedulePushState();
@@ -3681,14 +3925,31 @@
       // 百分比直接用服务端算好的 percent，不从文案里正则抠数字：
       // 文案被失败/取消/补做等信息改写时正则会漏匹配，数字就卡在旧值不刷新。
       const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
-      pbText = '后台预合成 ' + pct + '%';
+      // 光写整数百分比，在大书（上万句）下每涨 1% 要几分钟，看着像卡住。
+      // 补上当前句数，数字一直在跳，用户一眼能看出在推进。
+      const m = /(\d+)\s*\/\s*(\d+)/.exec(text || '');
+      pbText = m ? ('后台预合成 ' + m[1] + '/' + m[2] + ' 句') : ('后台预合成 ' + pct + '%');
       pbState = 'busy';
     }
     // 「已预合成 N/M 句 / 已取消 / 未预合成」都是结束态，不写进度文案。
     pbActivity = { state: pbState, text: pbText, detail: pbText ? text : '' };
     renderAiActivity();
   }
-  async function refreshPrebuiltStatus() {
+  let prebuiltRefreshInflight = null; // 防重入：上一轮还没回来就复用在途 Promise，避免堆积多个慢查询
+  function refreshPrebuiltStatus() {
+    // 单个接口卡住（服务假死/网络半开）曾让状态栏数字永久停在旧值。
+    // 用超时包住整个刷新：卡住最多 2.5 秒就放行下一轮，进度不会因一次卡顿停更。
+    if (prebuiltRefreshInflight) return prebuiltRefreshInflight;
+    const inner = refreshPrebuiltStatusInner();
+    let timer;
+    const guard = new Promise(resolve => { timer = setTimeout(resolve, 2500); });
+    prebuiltRefreshInflight = Promise.race([inner, guard]).finally(() => {
+      clearTimeout(timer);
+      prebuiltRefreshInflight = null;
+    });
+    return prebuiltRefreshInflight;
+  }
+  async function refreshPrebuiltStatusInner() {
     // 手动下载整本书音频时，状态栏数字由 onProgress 独占（分母=本次待下载数）。
     // 此时若被状态刷新覆盖成分母=全书总数的口径，数字会突然变小/往回跳。
     // 下载期间只刷新章节列表等后台数据，不碰状态栏文字与百分比。
@@ -3721,9 +3982,12 @@
         refreshTocPrebuilt();
       }
       if (st.engineLoading) {
-        // 模型按需加载期间还没有句子能开始合成，先明确告诉用户在等引擎，
+        // 专属音色在加载就说清楚是哪个音色；通用底座加载才说「引擎」。
         // 免得看着 0/N 的进度以为卡死。
-        setPrebuiltStatus('正在加载语音引擎…（首次加载约 20 秒，之后自动开始预合成）', 0, 'loading');
+        const loadMsg = st.loadingVoice
+          ? '正在加载音色「' + st.loadingVoice + '」…（首次约 20 秒，之后自动开始预合成）'
+          : '正在加载语音引擎…（首次加载约 20 秒，之后自动开始预合成）';
+        setPrebuiltStatus(loadMsg, 0, 'loading');
       } else if (st.state === 'running' || st.state === 'cancelling') {
         const pct = st.total ? Math.round(st.done / st.total * 100) : 0;
         // 失败原因（lastError）直接显示出来：主批次结束后会自动串行补做一次，
@@ -3958,13 +4222,18 @@
     let failStreak = 0;  // 连续查询失败次数：单次网络抖动不该让进度数字永久卡住
     prebuiltPollTimer = setInterval(async () => {
       const note = remote ? $('#remote-prebuilt-status') : null;
-      // 状态栏显示用户当前正在看的书；正在跑的任务另用 remote 提示条显示，两者不串。
-      await refreshPrebuiltStatus();
+      // 状态栏刷新与任务状态检查解耦：以前这里先 await 一次 refreshPrebuiltStatus()
+      // （内部串行读清单/状态，任一接口慢或抖动就拖住整轮），一旦它卡住，进度数字
+      // 就永久停在旧值——表现就是「服务端一直在涨，界面纹丝不动」。
+      // 现在先查任务状态决定轮询去留，再独立刷新状态栏；刷新失败只跳过本轮，
+      // 不影响下一次，也不再让一次抖动终结进度显示。
       const s = Settings.get();
       try {
         const st = await Prebuilt.status(pollBookId, s.ttsVoice);
         failStreak = 0;
         if (st.state === 'running' || st.state === 'cancelling') {
+          // 每轮先把最新进度写进状态栏，失败不影响轮询继续。
+          try { await refreshPrebuiltStatus(); } catch (e) { /* 本轮跳过，下一轮照常刷 */ }
           // 手机远程时把“电脑工作到哪了”持续写在状态栏，而不是只弹一下就消失
           if (remote && note) {
             const done = Number(st.done || 0);
@@ -4082,7 +4351,15 @@
             ? es.gptV4Ready : es.gptReady;
         }
         if (String(voice || '').indexOf('gpt_') === 0 && !voiceReady) {
-          setPrebuiltStatus('正在加载语音引擎…（首次加载约 20 秒，之后自动开始预合成）', 0);
+          // 专属端口音色说「加载音色 + 音色名」，通用底座才说「加载引擎」。
+          const dedicated = es.gptVoicePorts
+            ? Object.prototype.hasOwnProperty.call(es.gptVoicePorts, voice)
+            : (['gpt_shijuju', 'gpt_xiangzi', 'gpt_uhika'].indexOf(voice) >= 0);
+          const shownName = (es.gptVoiceNames && es.gptVoiceNames[voice]) || voiceName(voice);
+          const loadMsg = dedicated
+            ? '正在加载音色「' + shownName + '」…（首次约 20 秒，之后自动开始预合成）'
+            : '正在加载语音引擎…（首次加载约 20 秒，之后自动开始预合成）';
+          setPrebuiltStatus(loadMsg, 0);
         }
         const r = await Prebuilt.start(currentBook.id, currentBook.name, voice, p.rate, texts, p.workers, true, force, priority);
         Prebuilt.rememberVoice(currentBook.id, voice);
@@ -4138,8 +4415,10 @@
         refreshPrebuiltStatus();
         return;
       }
-      await Prebuilt.cancel(currentBook.id, s.ttsVoice);
-      toast('已请求取消预合成');
+      // 按书取消全部音色：用户点「取消」时未必记得当初选的是哪个音色，
+      // 只取消 s.ttsVoice 会漏掉真正在跑的另一个音色（实测新旧两个音色一起合成）。
+      await Prebuilt.cancel(currentBook.id, '');
+      toast('已取消本书所有音色的预合成');
       refreshPrebuiltStatus();
     };
     const refreshBtn = $('#btn-prebuilt-refresh');
@@ -4165,9 +4444,17 @@
       try {
         // 下载整本书所有音色的预合成音频（含电脑刚用诗歌剧音色做好的），
         // 不再只下载当前设置音色那一份。
-        manifest = await Prebuilt.manifestAll(currentBook.id, s.ttsVoice);
+        // 关键：manifestAll 在手机端只有 1.5s 超时，而大书（上万句/几 MB）的
+        // /prebuilt/manifest-all 本机实测就要 1.6s+，手机加网络必超时返回 null；
+        // 旧兜底 manifest() 又会优先用「记住的旧音色」按 bookId|voice 精确取清单，
+        // 电脑换音色重做后旧音色清单已不存在 → 404 → 误报「电脑上还没有预合成」。
+        // 状态栏显示"有"走的是 /summary（4s 超时+缓存），所以才会矛盾。
+        // 改走 aggregate()：list(12s) + 逐音色清单合并，带磁盘真实音色与 hash，
+        // 不依赖会超时的 manifest-all，也不被旧音色记忆带偏。
+        const agg = await Prebuilt.aggregate(currentBook.id, s.ttsVoice);
+        manifest = agg && agg.manifest;
         if (!manifest || !Object.keys(manifest.entries || {}).length) {
-          manifest = await Prebuilt.manifest(currentBook.id, s.ttsVoice);
+          manifest = await Prebuilt.manifestAll(currentBook.id, s.ttsVoice);
         }
       } catch (e) {
         toast('连接电脑失败：' + (e && e.message ? e.message : e));
@@ -4499,13 +4786,17 @@
     setTtsButtons('play');
     // 主朗读按钮和空格键一律从当前位置/书开头读，绝不自动跟随选区，避免误触。
     // 只有明确点正文上方「▶ 从这里朗读」浮标才会从选中位置开始。
-    // 停止后重新点「开始朗读」：把游标归零，从当前书/当前章第一句重新开始，
-    // 否则会停在上次读完的位置继续，看起来像"焦点没回到开头"。
-    if (TTS.seek) TTS.seek(0);
+    // 默认仍从当前章第一句起读；只有「跳到最后已读」/开书恢复主动设过当前句时，
+    // 才从那句继续，和正文高亮的那句保持一致。
+    const startIndex = pendingTtsStartIndex >= 0 ? pendingTtsStartIndex : 0;
+    pendingTtsStartIndex = -1;
+    if (TTS.seek) TTS.seek(startIndex);
     if (adapter && adapter.highlight && currentUnits && currentUnits.length) {
-      try { await adapter.highlight(0, false, currentUnits[0].text); } catch (e) { /* ignore */ }
+      const u = currentUnits[startIndex] || null;
+      const local = u ? (u.localIndex !== undefined ? u.localIndex : u.index) : startIndex;
+      try { await adapter.highlight(local, false, u ? u.text : undefined); } catch (e) { /* ignore */ }
     }
-    await applyTtsPageScope(0);
+    await applyTtsPageScope(startIndex);
     TTS.play();
   }
 
@@ -4636,6 +4927,7 @@
         if (/停止|暂停/.test(String(status))) window.__ttsFollowUntil = 0;
         // 重新开始朗读：解除「退出朗读模式」时设的标记抑制，已读/预合成标记恢复正常显示。
         if (String(status).indexOf('朗读中') === 0 && document.body) document.body.dataset.ttsExited = '';
+        syncMarksVisibility();
         if (status === '已暂停') setTtsButtons('pause');
         else if (String(status).indexOf('朗读中') === 0) setTtsButtons('play');
       },
@@ -4879,34 +5171,70 @@
       try {
         const a = document.activeElement;
         if (!a || a === document.body || a === document.documentElement) return;
-        // EPUB 正文渲染在 iframe 里，焦点进入正文时主文档 activeElement 就是这个 iframe。
-        // 它不是「残留焦点的按钮/滑块」，是正常阅读状态：blur 它会切断正文的空格/倍速
-        // 键盘桥接，导致 Alt+Tab 切回来第一次按空格没反应（用户实测）。正文焦点必须保留。
-        if (String(a.tagName || '').toUpperCase() === 'IFRAME') return;
+        // 唯一豁免：正在打字的输入框/可编辑区（blur 会打断输入）。
+        // EPUB 正文 iframe 以前也豁免，理由是保住正文空格桥接；现已用真实键盘事件验证：
+        // blur iframe 后焦点回 body，空格/倍速走主文档 keydown 监听照样响应，桥接那条路不再需要。
+        // 保留 iframe 焦点只会让 Windows 放大镜一直盯着正文区、阅读时把画面吸过去，所以不再豁免。
         if (isTypingTarget(a)) return;
         if (typeof a.blur === 'function') a.blur();
       } catch (err) { /* ignore */ }
     };
-    // Windows 放大镜开「跟随键盘焦点」时，任何控件一被点中就立刻把视口吸过去挡住正文。
-    // 原来只有 3 个倍速滑块用 focus→延迟一帧 blur，放大镜就在那一帧里跳走（时好时坏），
-    // 其余 100 个按钮/滑块/下拉完全没处理。改成全局委托：控件一获得焦点就「同步」放掉，
-    // 不延迟一帧，放大镜来不及跟。已用真实鼠标事件验证 click/勾选/拖值/下拉选择都不受影响。
-    // 例外：真正打字用的输入框/可编辑区（打断输入）、EPUB 正文 iframe（保住正文空格朗读桥接）、
-    // select 下拉（聚焦当下要保住才能用键盘选，选完 change 后再放掉）。
+    // Windows 放大镜开「跟随键盘焦点」时，任何元素一被点中、一拿到焦点就把视口吸过去挡住正文。
+    // 旧做法是「focusin 后再 blur」（事后补救）：实测 focus 与 blur 虽在同一毫秒，focusin 事件
+    // 仍照常触发，放大镜跟着那一下就跳了，所以 always 慢半拍。
+    // 新做法（根因）：mousedown 捕获阶段直接 preventDefault，让按钮/滑块/iframe/下拉压根拿不到
+    // 焦点，focusin 一次都不发，放大镜无从跟随。只有真正打字用的输入框/可编辑区放行。
+    // range 滑块的原生拖动依赖 mousedown 默认行为，禁掉后拖不动，故这里手动接管拖动：
+    // 按鼠标 x 在轨道上的位置算值并派发 input，和原生拖动效果一致（已用真实鼠标事件验证）。
+    let manualRangeDrag = null;
+    document.addEventListener('mousedown', event => {
+      const el = event.target;
+      if (!el || el === document.body || el === document.documentElement) return;
+      // 关键：event.target 常常是按钮内部的 span/svg 图标（顶栏倍速的 ⏩、悬浮窗的播放图标等）。
+      // 只按 target 自己的 tagName 判断，会把这些图标放行，焦点仍落到最近的 button 上，
+      // Windows 放大镜就跟着跳过去——这正是「点图标就跳、点按钮本体不跳」这种时好时坏的根因。
+      // 取这次点击真正会把焦点给到的控件（最近的 focusable 祖先）来判断。
+      let ctl = el;
+      if (typeof el.closest === 'function') {
+        try { ctl = el.closest('button, iframe, select, input, label, a') || el; } catch (err) { /* ignore */ }
+      }
+      if (isTypingTarget(ctl)) return; // 打字输入框放行，否则打断输入
+      const tag = String(ctl.tagName || '').toUpperCase();
+      // 只有「会被浏览器聚焦、从而吸引放大镜」的控件才需要拦；正文普通元素照常。
+      const focusable = tag === 'BUTTON' || tag === 'IFRAME' || tag === 'SELECT' ||
+        (tag === 'INPUT' && !isTypingTarget(ctl)) || tag === 'LABEL' || tag === 'A';
+      if (!focusable) return;
+      event.preventDefault(); // 事前阻止聚焦：focusin 不再触发
+      // 手动接管 range 拖动
+      if (tag === 'INPUT' && String(ctl.type || '').toLowerCase() === 'range') {
+        const rect = ctl.getBoundingClientRect();
+        const min = Number(ctl.min) || 0, max = Number(ctl.max) || 100, step = Number(ctl.step) || 1;
+        const setFromX = clientX => {
+          let p = rect.width ? (clientX - rect.left) / rect.width : 0;
+          p = Math.max(0, Math.min(1, p));
+          let v = min + p * (max - min);
+          v = Math.round(v / step) * step;
+          if (String(ctl.value) !== String(v)) {
+            ctl.value = String(v);
+            ctl.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        };
+        setFromX(event.clientX);
+        manualRangeDrag = setFromX;
+      }
+    }, true);
+    document.addEventListener('mousemove', event => {
+      if (manualRangeDrag) manualRangeDrag(event.clientX);
+    }, true);
+    document.addEventListener('mouseup', () => { manualRangeDrag = null; }, true);
+    document.addEventListener('dragend', () => { manualRangeDrag = null; }, true);
+    // 兜底：键盘 Tab / 程序 focus() 仍可能让控件拿到焦点（mousedown 拦不到），
+    // 这里事后 blur 一次；正常鼠标路径上面已经不发 focusin，这条基本不触发。
     document.addEventListener('focusin', event => {
       const el = event.target;
       if (!el || el === document.body || el === document.documentElement) return;
-      const tag = String(el.tagName || '').toUpperCase();
-      if (tag === 'IFRAME') return;
       if (isTypingTarget(el)) return;
-      if (tag === 'SELECT') return;
       try { if (typeof el.blur === 'function') el.blur(); } catch (err) { /* ignore */ }
-    }, true);
-    document.addEventListener('change', event => {
-      const el = event.target;
-      if (el && String(el.tagName || '').toUpperCase() === 'SELECT') {
-        try { if (typeof el.blur === 'function') el.blur(); } catch (err) { /* ignore */ }
-      }
     }, true);
     // 空格键切换播放/暂停（正文阅读页与 AI 朗读页都可用）；只有焦点在真正要打字
     // 的地方（输入框/可编辑区）时才让开，按钮、标签、链接、复选框、滑块、下拉一律放行。
@@ -5183,7 +5511,7 @@
     };
 
     $('#viewport').addEventListener('scroll', () => {
-      updateCustomScrollbar();
+      updateCustomScrollbar(true);
       if (adapter && Settings.get().mode === 'scroll') updateLocation();
     }, { passive: true });
 
@@ -5285,6 +5613,8 @@
     window.readerTestPbStatus = {
       set: (t, p, s) => setPrebuiltStatus(t, p, s),
       refresh: () => refreshPrebuiltStatus(),
+      startPoll: (remote, id, name) => startPrebuiltPoll(remote, id, name),
+      stopPoll: () => stopPrebuiltPoll(),
       beginDownload: () => { prebuiltDownloading = true; },
       endDownload: () => { prebuiltDownloading = false; }
     };
@@ -5332,6 +5662,7 @@
   async function init() {
     Settings.load();
     Settings.apply();
+    syncMarksVisibility();  // 初始化标记显隐真相源（改色不会重算，只有状态变化才更新）
     // 繁简转换结果从本地保存载入（不阻塞启动）：重启后正文/朗读/匹配的繁简转换
     // 直接读已保存的结果，不用重新逐字转换。新结果由 zhconv 自动批量写回本地。
     try { if (window.ZhConvert && ZhConvert.loadSaved) ZhConvert.loadSaved(); } catch (e) { /* ignore */ }
@@ -5345,6 +5676,7 @@
     bindRemotePrebuilt();
     bindAiAccordion();
     bindMobileNav();
+    bindTopMore();
     bindAppUpdate();
     bindInfoCenter();
     window.readerVoicesUpdated = () => { populateVoices(); refreshPrebuiltStatus(); };

@@ -406,6 +406,26 @@ def gpt_loading():
     return any(now < until for until in _gpt_loading_until.values())
 
 
+def gpt_loading_info():
+    """正在加载的端口反查到音色，区分「专属音色加载」和「通用引擎加载」。
+
+    微调音色各走独立端口（GPT_VOICES 第 6 项），能报出具体音色名；
+    公共池端口（GPT_MANBO_PORTS）加载的是通用底座，只能报「引擎加载」。
+    """
+    now = time.time()
+    ports = {p for p, until in _gpt_loading_until.items() if now < until}
+    voices = []
+    dedicated = set()
+    for vid, cfg in GPT_VOICE_MAP.items():
+        if len(cfg) > 5 and cfg[5]:
+            port = int(cfg[5])
+            dedicated.add(port)
+            if port in ports:
+                voices.append({'id': vid, 'name': cfg[1], 'port': port})
+    engine = any(p in GPT_MANBO_PORTS or p not in dedicated for p in ports)
+    return {'voices': voices, 'engine': engine, 'any': bool(ports)}
+
+
 def _launch_gpt_locked(port):
     """真正启动 launch_api --port（调用方已持锁）。"""
     pkg = _find_gpt_package()
@@ -548,6 +568,7 @@ def _gpt_health_state():
     listening = _gpt_listening_set()
     ports = tuple(dict.fromkeys(list(GPT_MANBO_PORTS) +
                                 [v[5] for v in GPT_VOICES if len(v) > 5 and v[5]]))
+    loading = gpt_loading_info()
     return {
         "gptReady": any(p in listening for p in GPT_MANBO_PORTS),
         "gptV4Ready": any(v[5] in listening for v in GPT_VOICES if len(v) > 5 and v[5]),
@@ -557,7 +578,10 @@ def _gpt_health_state():
                           if len(cfg) > 5 and cfg[5]},
         "gptVoiceNames": {vid: cfg[1] for vid, cfg in GPT_VOICE_MAP.items()
                           if len(cfg) > 1},
-        "gptLoading": gpt_loading(),
+        "gptLoading": loading['any'],
+        # 区分「哪个专属音色在加载」与「通用引擎在加载」，前端据此给正确文案
+        "gptLoadingVoices": loading['voices'],
+        "gptLoadingEngine": loading['engine'],
     }
 # 全部 v4 专属端口：物理显存一次只装得下 1 套（约 9G），换音色时互斥释放。
 V4_PORTS = tuple(sorted({v[5] for v in GPT_VOICES if len(v) > 5 and v[5]}))
@@ -1628,6 +1652,20 @@ class PrebuiltManager:
         pending = max(0, len(texts) - reused)
         key = self.status_key(book_id, voice)
         with self.lock:
+            # 选一个音色就只合成一个：启动本书新音色任务前，先把这本书其它音色的
+            # 在跑任务取消掉。用户实测「只点了新音色，结果新旧两个音色一起合成」，
+            # 根因就是旧音色任务没被挤掉、一直在后台跑。切音色=明确只要这一种声音，
+            # 这里把同书其它 running 任务统一置 cancelling，看门狗会立即停。
+            for ok, oj in list(self.jobs.items()):
+                if ok == key:
+                    continue
+                if oj.get("state") not in ("running", "cancelling"):
+                    continue
+                if str(oj.get("bookId", "")) != str(book_id):
+                    continue
+                oj["state"] = "cancelling"
+                oj["lastSeen"] = 0
+                log("预合成切音色：取消本书其它音色 %s 的在跑任务" % oj.get("voice", ""))
             cur = self.jobs.get(key)
             if cur and cur.get("state") == "running":
                 # 运行中再次提交：把新勾选的句子追加进正在消费的队列，而不是整个拒绝。
@@ -2629,6 +2667,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/prebuilt/jobs":
             # 管理器任务列表：复用预合成作业表，摘出 UI 需要的字段。
             jobs = []
+            loading_now = gpt_loading_info()
+            loading_by_id = {v['id']: v['name'] for v in loading_now['voices']}
             try:
                 with self.app.prebuilt.lock:
                     for job in self.app.prebuilt.jobs.values():
@@ -2636,11 +2676,16 @@ class Handler(BaseHTTPRequestHandler):
                             "bookId": job.get("bookId", ""),
                             "bookName": job.get("bookName", ""),
                             "voice": job.get("voice", ""),
+                            "voiceName": next((cfg[1] for vid, cfg in GPT_VOICE_MAP.items()
+                                               if vid == job.get("voice", "") and len(cfg) > 1),
+                                              job.get("voice", "")),
                             "state": job.get("state", ""),
                             "total": job.get("total", 0),
                             "done": job.get("done", 0),
                             "errors": job.get("errors", 0),
-                            "engineLoading": bool(gpt_loading()),
+                            # 该任务音色专属端口正在加载 → 报音色名；通用底座加载 → 报引擎
+                            "loadingVoice": loading_by_id.get(job.get("voice", ""), ''),
+                            "engineLoading": bool(loading_now['any']),
                         })
             except Exception:
                 pass
@@ -2721,6 +2766,8 @@ class Handler(BaseHTTPRequestHandler):
             st["engineLoading"] = bool(voice.startswith("gpt_") and
                                        st.get("state") in ("running", "cancelling") and
                                        not _port_listening(need_port))
+            st["loadingVoice"] = next((v['name'] for v in gpt_loading_info()['voices']
+                                       if v['id'] == voice), '')
             self._json({"ok": True, **st})
             return
         if path == "/prebuilt/audio":
@@ -2921,12 +2968,22 @@ class Handler(BaseHTTPRequestHandler):
                     voice = payload.get("voice", voice)
                 except Exception:
                     pass
-            key = self.app.prebuilt.status_key(str(book_id), str(voice))
             with self.app.prebuilt.lock:
-                job = self.app.prebuilt.jobs.get(key)
-                if job and job.get("state") in ("running", "cancelling"):
-                    job["state"] = "cancelling"
-                    job["lastSeen"] = 0  # 触发看门狗立即停，不必等当前句合成完
+                if not voice or voice == '*':
+                    # 取消这本书所有音色的在跑任务：点「取消」时用户未必记得
+                    # 当初选的是哪个音色，按书统一取消，避免「点了取消另一个还在跑」。
+                    for k, job in self.app.prebuilt.jobs.items():
+                        if str(job.get("bookId", "")) != str(book_id):
+                            continue
+                        if job.get("state") in ("running", "cancelling"):
+                            job["state"] = "cancelling"
+                            job["lastSeen"] = 0
+                else:
+                    key = self.app.prebuilt.status_key(str(book_id), str(voice))
+                    job = self.app.prebuilt.jobs.get(key)
+                    if job and job.get("state") in ("running", "cancelling"):
+                        job["state"] = "cancelling"
+                        job["lastSeen"] = 0  # 触发看门狗立即停，不必等当前句合成完
             self._json({"ok": True})
             return
         if path.startswith("/api/"):

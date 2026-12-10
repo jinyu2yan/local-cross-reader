@@ -367,6 +367,45 @@ window.Prebuilt = (function () {
     return null;
   }
 
+  // 从「单书」清单直接算出 aggregate 需要的磁盘真实统计（hashes/bytes/formats/voices/missing）。
+  // 服务端 merged_manifest 已按 getsize>100 过滤掉磁盘上不存在的音频，所以清单里的每条
+  // entry 都是真实文件，不需要再拉全库 /prebuilt/list 逐句 sniff 来核对——那是读一本书
+  // 却把电脑全部书清单(实测 29 本/1.8MB/9s)都传过来的根源。
+  function manifestStats(m, totalHint) {
+    const entries = (m && m.entries) || {};
+    const hashes = new Set();
+    const formats = {};
+    const voices = [];
+    let bytes = 0;
+    Object.keys(entries).forEach(h => {
+      const e = entries[h] || {};
+      hashes.add(h);
+      bytes += Number(e.size || 0);
+      const f = String(e.format || (e.file || '').split('.').pop() || 'mp3');
+      formats[f] = (formats[f] || 0) + 1;
+      const addVoice = v => { if (v && v !== '*' && voices.indexOf(v) < 0) voices.push(v); };
+      addVoice(e.voice);
+      (Array.isArray(e.voices) ? e.voices : []).forEach(addVoice);
+    });
+    const total = Math.max(Number(totalHint || 0), Number((m && m.total) || 0), hashes.size);
+    return { hashes: hashes, bytes: bytes, formats: formats, voices: voices,
+             done: hashes.size, missing: Math.max(0, total - hashes.size) };
+  }
+
+  // manifest-all 大清单的超时策略：先看有没有（summary 秒回、几 KB），没有就直接返回，
+  // 有则按这本书合成句数动态加时间——固定 1.5s 对上万句(4MB+)必超时，本机实测就要 1.6s。
+  // 句数从 summary 的 done 合计取；summary 失败时退回一个保守的固定值，不影响原流程。
+  async function manifestAllTimeoutMs(bookId) {
+    const FALLBACK = 12000;
+    try {
+      const books = await summary(bookId);
+      const mine = (books || []).filter(b => b && String(b.bookId) === String(bookId));
+      if (!mine.length) return -1;  // 电脑上没有这本书 → 不拉大清单，直接判定无预合成
+      const done = mine.reduce((n, b) => n + (Number(b.done || 0) || 0), 0);
+      return Math.min(120000, Math.max(6000, 4000 + done * 8));
+    } catch (e) { return FALLBACK; }
+  }
+
   // 把这本书所有音色的预合成合成一份：换音色后仍能统计/播放已有音频。
   // load()/aggregate()/进面板刷新会连续请求同一份清单，短 TTL 去重（在途请求也复用）。
   let maCache = new Map();
@@ -417,7 +456,10 @@ window.Prebuilt = (function () {
       const url = apiBase() + '/prebuilt/manifest-all?bookId=' + encodeURIComponent(bookId || '') +
         '&voice=' + encodeURIComponent(voice || '');
       try {
-        const resp = await apiFetch(url);
+        // 先探有没有再决定要不要拉大清单、给多少时间：见 manifestAllTimeoutMs。
+        const timeoutMs = await manifestAllTimeoutMs(bookId);
+        if (timeoutMs < 0) return null;
+        const resp = await apiFetch(url, null, timeoutMs);
         if (!resp.ok) return null;
         const data = await resp.json();
         return data.manifest || null;
@@ -450,8 +492,11 @@ window.Prebuilt = (function () {
         }
       }
       const realHashes = new Set(b.hashes || []);
+      // summary 兜底探测没有 hashes（它只给句数）；此时清单自身已是服务端按磁盘真实过滤过的，
+      // 不再用空 realHashes 把全部条目误杀。有 hashes 时仍按真实文件严格过滤。
+      const useRealHashes = realHashes.size > 0;
       for (const h of Object.keys(m.entries)) {
-        if (!realHashes.has(h)) continue; // 只统计磁盘真实存在的音频
+        if (useRealHashes && !realHashes.has(h)) continue; // 只统计磁盘真实存在的音频
         const e = m.entries[h] || {};
         if (merged.entries[h]) {
           const vs = merged.entries[h].voices;
@@ -483,36 +528,32 @@ window.Prebuilt = (function () {
     if (aggInflight && aggInflight.key === key) return aggInflight.p;
     if (aggCache && aggCache.key === key && now - aggAt < 2000) return aggCache.value;
     const task = (async () => {
-    const [m, books] = await Promise.all([
-      manifestAll(bookId, preferredVoice),
-      list().catch(() => [])
-    ]);
-    const mine = (books || []).filter(b => b && String(b.bookId) === String(bookId || ''));
-    const hashes = new Set();
-    const formats = {};
-    let bytes = 0;
-    let missing = 0;
-    const voices = [];
-    mine.forEach(b => {
-      if (b.voice && voices.indexOf(b.voice) < 0) voices.push(b.voice);
-      (b.hashes || []).forEach(h => hashes.add(h));
-      bytes += Number(b.bytes || 0);
-      missing += Number(b.missing || 0);
-      Object.keys(b.formats || {}).forEach(k => {
-        formats[k] = (formats[k] || 0) + Number(b.formats[k] || 0);
-      });
-    });
-    // 旧服务端没有 /prebuilt/manifest-all 路由，或返回的清单没有 voices 字段时，
-    // 用每音色清单自行合并，确保 chapters 表能列出全部音色（不只看当前音色）。
-    let manifest = m;
+    // 只读当前这一本书的清单（manifest-all 本身已按 bookId 过滤、跨音色合并、按磁盘真实文件过滤）。
+    // 旧实现并行拉 /prebuilt/list 全库清单（实测 29 本/1.8MB/9s）只为拿这本书的
+    // hashes/bytes/formats/voices——这些字段清单 entries 里全有，manifestStats 直接算，
+    // 不再让"读一本书"把电脑里所有书的音频清单都传过来。
+    let manifest = await manifestAll(bookId, preferredVoice).catch(() => null);
+    let stats = manifestStats(manifest);
+    // 旧服务进程没有 /prebuilt/manifest-all 路由（返回 null），或清单缺 voices 字段时，
+    // 退回按音色逐份取单书清单自行合并（只请求这本书，绝不碰全库 list）。
     const hasVoices = manifest && Object.keys(manifest.entries || {})
       .some(h => (manifest.entries[h].voices || []).length > 0);
-    if (!hasVoices && mine.length) {
-      try { manifest = await buildMergedManifest(bookId, mine, preferredVoice); } catch (e) { /* ignore */ }
+    if (!hasVoices) {
+      try {
+        const books = await summary(bookId);
+        const mine = (books || []).filter(b => b && String(b.bookId) === String(bookId || ''));
+        if (mine.length) {
+          const merged = await buildMergedManifest(bookId, mine, preferredVoice);
+          if (merged && Object.keys(merged.entries || {}).length) {
+            manifest = merged;
+            stats = manifestStats(merged);
+          }
+        }
+      } catch (e) { /* ignore */ }
     }
     return {
-      manifest: manifest, hashes: hashes, bytes: bytes, formats: formats,
-      voices: voices, missing: missing, done: hashes.size, books: mine
+      manifest: manifest, hashes: stats.hashes, bytes: stats.bytes, formats: stats.formats,
+      voices: stats.voices, missing: stats.missing, done: stats.done, books: []
     };
     })();
     aggInflight = { key, p: task };
@@ -616,8 +657,10 @@ window.Prebuilt = (function () {
     const hasVoices = all && Object.keys(all.entries || {})
       .some(h => (all.entries[h].voices || []).length > 0);
     if (!hasVoices) {
+      // 旧服务进程没有 manifest-all 时，只按「这本书」的音色逐份取清单合并；
+      // 不再拉全库 /prebuilt/list（读一本却传全部书清单的根源）。
       try {
-        const books = await list();
+        const books = await summary(bookId);
         const mine = (books || []).filter(b => b && String(b.bookId) === String(bookId || ''));
         if (mine.length) {
           const merged = await buildMergedManifest(bookId, mine, voice);

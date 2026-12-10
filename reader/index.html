@@ -28,21 +28,30 @@
 <symbol id="i-sync" viewBox="0 0 16 16"><path d="M3 6a5 5 0 018.5-2M13 10a5 5 0 01-8.5 2"/><path d="M11.5 1.5V4h-2.5M4.5 14.5V12H7"/></symbol>
 <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13h10"/></symbol>
 <symbol id="i-upload" viewBox="0 0 16 16"><path d="M8 11.5v-8M4.5 6.5L8 3l3.5 3.5M3 13h10"/></symbol>
+<symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></symbol>
+<symbol id="i-jump-read" viewBox="0 0 16 16"><path d="M3 4h6M3 7h6M3 10h4"/><path d="M10.5 13.5l3-5.5-3-5.5"/></symbol>
 </svg>
 <div id="app">
   <header id="toolbar">
     <button class="icon-btn" id="btn-sidebar" title="显示/隐藏侧栏"><svg class="ico" aria-hidden="true"><use href="#i-menu"/></svg></button>
     <div class="book-title" id="book-title">未打开书籍</div>
     <div class="toolbar-spacer"></div>
-    <button class="tool-btn" id="btn-search" title="搜索书中文字"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></span><span class="tool-label">搜索</span></button>
+    <button class="tool-btn topmore-fold" id="btn-search" title="搜索书中文字"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></span><span class="tool-label">搜索</span></button>
     <button class="tool-btn" id="btn-info" title="消息记录"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg></span><span class="tool-label">消息</span><span class="info-dot" hidden></span></button>
     <button class="tool-btn" id="btn-copy" title="左键复制本章，右键选择本屏 / 本章" aria-pressed="false"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg></span><span class="tool-label">复制</span></button>
     <button class="tool-btn" id="btn-look" title="文字排版（字号 / 行距 / 主题），边调边看效果" aria-pressed="false"><span class="tool-ico">Aa</span><span class="tool-label">文本</span></button>
     <button class="tool-btn mobile-only" id="btn-mobile-play" title="播放/暂停朗读"><span class="tool-ico"><svg class="ico js-playico" aria-hidden="true"><use href="#i-play"/></svg></span></button>
     <button class="tool-btn mobile-speed-btn" id="btn-speed" title="播放倍速（只改播放速度，不重合成）"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-fast"/></svg></span><span class="tool-label">倍速</span></button>
-    <button class="tool-btn win-only" id="btn-fit-window" title="窗口贴合：上方贴紧屏幕、下方贴任务栏、宽度占屏 45%"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg></span><span class="tool-label">贴合窗口</span></button>
+    <button class="tool-btn win-only topmore-fold" id="btn-fit-window" title="窗口贴合：上方贴紧屏幕、下方贴任务栏、宽度占屏 45%"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg></span><span class="tool-label">贴合窗口</span></button>
+    <button class="tool-btn" id="btn-topmore" title="更多功能"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg></span></button>
     <input type="file" id="file-input" accept=".txt,.epub,.pdf,.mobi,.azw3,text/plain,application/epub+zip,application/pdf" multiple hidden>
   </header>
+
+  <div id="topmore-menu" class="topmore-menu hidden">
+    <button id="menu-jump-read"><span><svg class="ico" aria-hidden="true"><use href="#i-jump-read"/></svg></span>跳到最后已读</button>
+    <button id="menu-search"><span><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></span>搜索书中文字</button>
+    <button id="menu-fit-window" class="win-only"><span><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg></span>贴合窗口</button>
+  </div>
 
   <div id="info-center" class="info-center hidden">
     <div class="info-head">
@@ -261,6 +270,7 @@
         <label class="check auto-sync-toggle"><input type="checkbox" id="set-auto-sync" checked><span>自动同步进度与书签</span></label>
         <div class="sync-row mobile-only">
           <button class="mini-btn" id="btn-sync-now">立即同步</button>
+          <button class="mini-btn" id="btn-sync-pull-books">下载桌面书籍</button>
         </div>
         <label class="check auto-sync-toggle mobile-only"><input type="checkbox" id="set-auto-download" checked><span>自动下载新预合成音频</span></label>
         <details class="sync-advanced">
@@ -279,15 +289,12 @@
               <button class="mini-btn" id="btn-sync-info">获取地址</button>
               <button class="mini-btn" id="btn-sync-copy">复制</button>
             </div>
-            <div class="sync-row mobile-only">
-              <button class="mini-btn" id="btn-sync-pull-books">下载桌面书籍</button>
-            </div>
             <div class="hint">进度、书签、排版自动双向同步；谁最后真正读过就以谁为准，静置的一端自动跟过去。</div>
           </div>
         </details>
         <div class="ai-section-title">桌面书库</div>
         <div id="remote-list" class="list"></div>
-        <div class="hint">同一 Wi-Fi 下会自动连上电脑。书在下面点「下载」进书架、点「打开」直接读；同步内容与进度自动进行。</div>
+        <div class="hint">同一 Wi-Fi 下自动连上电脑，不用先打开同一本书。想一次拿齐电脑上的书，点上面「下载桌面书籍」；也可以直接在下面单本点「下载」。下载与进度同步互不依赖。</div>
       </section>
 
       <section class="panel" data-panel="general">
@@ -359,8 +366,22 @@
     </div>
     <div class="look-float-body settings-group">
       <label>主题
-        <select id="set-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="sepia">护眼</option></select>
+        <select id="set-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="sepia">护眼</option><option value="ink">墨玉</option><option value="paper">纸白</option><option value="night">星夜</option></select>
       </label>
+      <div class="mark-color-block">
+        <span class="mark-color-label">标记颜色（自定义后固定保留，切主题不变）</span>
+        <div class="mark-color-row">
+          <div class="mark-color-read-group">
+            <label class="mark-color-item" title="读过的句子下面的黄色荧光">已读 <input type="color" id="set-read-mark-color" value="#ffd53b"></label>
+            <label class="mark-alpha-item"><span>半透明 <span id="set-read-alpha-val" class="val"></span></span>
+              <input type="range" id="set-read-alpha" min="10" max="90" step="1">
+            </label>
+          </div>
+          <label class="mark-color-item" title="正在朗读的句子高亮色">朗读 <input type="color" id="set-active-mark-color" value="#5a96ff"></label>
+          <label class="mark-color-item" title="已预合成的句子下面的绿线">预合成 <input type="color" id="set-pb-mark-color" value="#34c794"></label>
+          <button class="mark-color-custom" id="btn-mark-color-custom" title="沿用当前显示的配色，之后可各自修改">自定义</button>
+        </div>
+      </div>
       <label>字体
         <select id="set-font"><option value="system">系统默认</option><option value="serif">宋体 / 衬线</option><option value="sans">黑体 / 无衬线</option><option value="kai">楷体</option></select>
       </label>

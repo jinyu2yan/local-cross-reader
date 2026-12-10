@@ -31,6 +31,11 @@ body[data-theme="dark"] {
   --scroll-track: #1a1d22;
   --scroll-thumb: #4a525e;
   --scroll-thumb-hover: #667085;
+  /* 正文标记色：已读黄、预合成绿、朗读蓝——TXT/EPUB 共用同一套，避免深浅不一 */
+  --read-mark: rgba(255, 213, 59, 0.22);
+  --pb-mark: rgba(52, 199, 148, 0.9);
+  --active-mark: rgba(90, 150, 255, 0.32);
+  --active-line: rgba(90, 150, 255, 0.85);
 }
 
 body[data-theme="light"] {
@@ -49,6 +54,10 @@ body[data-theme="light"] {
   --scroll-track: #f0f1f3;
   --scroll-thumb: #c4c9d1;
   --scroll-thumb-hover: #a3aab5;
+  --read-mark: rgba(250, 193, 42, 0.36);
+  --pb-mark: rgba(13, 148, 110, 0.9);
+  --active-mark: rgba(37, 99, 235, 0.18);
+  --active-line: rgba(37, 99, 235, 0.8);
 }
 
 body[data-theme="sepia"] {
@@ -67,6 +76,79 @@ body[data-theme="sepia"] {
   --scroll-track: #eaddc0;
   --scroll-thumb: #c8b48c;
   --scroll-thumb-hover: #b09c73;
+  --read-mark: rgba(214, 158, 46, 0.3);
+  --pb-mark: rgba(74, 124, 76, 0.9);
+  --active-mark: rgba(154, 107, 47, 0.18);
+  --active-line: rgba(154, 107, 47, 0.85);
+}
+
+/* 墨玉：深蓝灰，长时间看不刺眼 */
+body[data-theme="ink"] {
+  --bg: #1b2430;
+  --panel: #232f3d;
+  --panel-2: #2c3a4a;
+  --text: #e8edf4;
+  --muted: #9fb0c4;
+  --border: #354455;
+  --border-strong: #4b5c70;
+  --accent: #7db1f5;
+  --accent-soft: rgba(125, 177, 245, 0.22);
+  --danger: #f0837a;
+  --success: #5fd0a0;
+  --warning: #f2cf6a;
+  --scroll-track: #1b2430;
+  --scroll-thumb: #4b5c70;
+  --scroll-thumb-hover: #6b7f97;
+  --read-mark: rgba(245, 205, 90, 0.24);
+  --pb-mark: rgba(72, 207, 160, 0.92);
+  --active-mark: rgba(125, 177, 245, 0.3);
+  --active-line: rgba(125, 177, 245, 0.88);
+}
+
+/* 纸白：偏冷的白，比纯白柔和 */
+body[data-theme="paper"] {
+  --bg: #fbfaf6;
+  --panel: #f2f1eb;
+  --panel-2: #e9e7df;
+  --text: #2b2b29;
+  --muted: #6d6c66;
+  --border: #dcd9cf;
+  --border-strong: #c6c2b6;
+  --accent: #3a6ea5;
+  --accent-soft: rgba(58, 110, 165, 0.16);
+  --danger: #c0453c;
+  --success: #2f8a5b;
+  --warning: #a8812c;
+  --scroll-track: #f2f1eb;
+  --scroll-thumb: #c6c2b6;
+  --scroll-thumb-hover: #a8a39a;
+  --read-mark: rgba(240, 190, 55, 0.34);
+  --pb-mark: rgba(24, 138, 100, 0.9);
+  --active-mark: rgba(58, 110, 165, 0.17);
+  --active-line: rgba(58, 110, 165, 0.8);
+}
+
+/* 星夜：接近纯黑，省电又护眼 */
+body[data-theme="night"] {
+  --bg: #000000;
+  --panel: #0d0d0f;
+  --panel-2: #17181c;
+  --text: #e6e6e6;
+  --muted: #9599a1;
+  --border: #26282e;
+  --border-strong: #3a3d45;
+  --accent: #79a6ff;
+  --accent-soft: rgba(121, 166, 255, 0.24);
+  --danger: #e8655d;
+  --success: #4ecb8f;
+  --warning: #e8c454;
+  --scroll-track: #0d0d0f;
+  --scroll-thumb: #3a3d45;
+  --scroll-thumb-hover: #565a64;
+  --read-mark: rgba(240, 200, 70, 0.26);
+  --pb-mark: rgba(60, 205, 155, 0.95);
+  --active-mark: rgba(121, 166, 255, 0.32);
+  --active-line: rgba(121, 166, 255, 0.9);
 }
 
 * { box-sizing: border-box; }
@@ -373,8 +455,37 @@ body.sidebar-hidden #sidebar { display: none; }
   transition: background .15s;
 }
 #custom-scrollbar .thumb:hover, #custom-scrollbar.dragging .thumb { background: var(--scroll-thumb-hover); cursor: grabbing; }
+/* 右上角「更多」：点三点弹出，收起搜索/贴合/跳到最后已读等不常用按钮。
+   顶栏被收起的按钮保留 DOM 和事件，只是不显示，菜单项点击时转调它们的 click。 */
+.tool-btn.topmore-fold { display: none !important; }
+/* 贴合按钮同时带 win-only，电脑壳会加 win-visible；这条特异性更高，确保仍被三点菜单收起 */
+.tool-btn.topmore-fold.win-visible { display: none !important; }
+#btn-topmore { padding: 0 10px; }
+.topmore-menu {
+  position: fixed; z-index: 95; top: 58px; right: 12px;
+  min-width: 180px; padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .45);
+}
+.topmore-menu.hidden { display: none; }
+.topmore-menu button {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 12px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--text); font-size: 13px; text-align: left; cursor: pointer;
+}
+.topmore-menu button .ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.topmore-menu button:hover { background: var(--panel-2); }
+
+/* 手机垂直滚动条：默认淡出，滚动时淡入；可点轨道/拖滑块按比例跳转。
+   EPUB 真正滚动容器由适配器的 _scrollState() 提供，和桌面共用一套逻辑。 */
 @media (max-width: 760px), (max-height: 520px) {
-  #custom-scrollbar { display: none !important; }
+  #custom-scrollbar {
+    display: flex; right: 1px; top: 6px; bottom: 6px; width: 14px;
+    opacity: 0; transition: opacity .25s; pointer-events: none;
+  }
+  #custom-scrollbar.visible { opacity: .9; pointer-events: auto; }
+  #custom-scrollbar .thumb { width: 7px; }
 }
 /* 按页阅读：盖住当前页组之外的列，避免缩放后露出被裁掉半截的相邻页 */
 .page-mask { position: absolute; top: 0; bottom: 0; width: 0; background: var(--bg); z-index: 2; }
@@ -408,12 +519,21 @@ body[data-font="kai"] { --reader-font: KaiTi, STKaiti, "Kaiti SC", serif; }
 #content h2, #content h3 { text-indent: 0; margin: 0 0 calc(var(--reader-para) + 8px); font-size: 1.15em; }
 /* 正在朗读的句子：醒目蓝底（优先级最高，即使之前读过也显示蓝） */
 #content .tts-unit.active,
-#content .tts-unit.read.active { background: var(--accent-soft); border-radius: 3px; box-shadow: 0 0 0 1px var(--accent); }
-/* 读过的句子：黄色荧光笔（不再单独列在侧栏） */
-#content .tts-unit.read { background: linear-gradient(transparent 52%, rgba(255, 213, 59, 0.2) 52%); border-radius: 2px; }
+#content .tts-unit.read.active { background: var(--active-mark); border-radius: 3px; box-shadow: 0 0 0 1px var(--active-line); }
+/* 读过的句子：黄色荧光笔，底部留一点透明渐变像真实马克笔，不再是一条硬色带 */
+#content .tts-unit.read {
+  background: linear-gradient(transparent 46%, var(--read-mark) 62%);
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
 /* 已预合成/已下载的句子：青色下划线，和已读黄、朗读蓝互不冲突；朗读蓝优先级最高 */
-#content .tts-unit.pb-done { box-shadow: inset 0 -2px 0 rgba(16, 185, 129, .85); border-radius: 2px; }
-#content .tts-unit.pb-done.active { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent), inset 0 -2px 0 rgba(16, 185, 129, .85); }
+#content .tts-unit.pb-done { box-shadow: inset 0 -2px 0 var(--pb-mark); border-radius: 2px; }
+#content .tts-unit.pb-done.active { background: var(--active-mark); box-shadow: 0 0 0 1px var(--active-line), inset 0 -2px 0 var(--pb-mark); }
+/* 标记显隐只认 body 的 data-marks（朗读/面板状态变化时由 JS 写入），与颜色样式彻底分开：
+   改颜色/透明度不写这个属性，黄标不会因此消失；朗读蓝(.active)始终不受影响。 */
+body[data-marks="off"] #content .tts-unit.read:not(.active) { background: none; }
+body[data-marks="off"] #content .tts-unit.pb-done:not(.active) { box-shadow: none; }
 #content.pdf-page { padding: 0; column-width: auto; overflow-y: auto; text-align: center; }
 #content.pdf-page canvas { display: block; margin: 12px auto; max-width: 100%; box-shadow: 0 2px 18px rgba(0,0,0,.25); }
 #content.epub-content { padding: var(--reader-margin); }
@@ -478,6 +598,33 @@ body[data-reader-mode="scroll"] #content.epub-content {
   border-radius: 7px; padding: 7px 8px; font-size: 13px;
 }
 .settings-group input[type="range"] { width: 100%; accent-color: var(--accent); }
+/* 标记颜色：标题独占一行，下面三个取色器+「自定义」按钮单独一行，再一行已读半透明 */
+.mark-color-block { display: flex; flex-direction: column; gap: 7px; }
+.mark-color-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.mark-color-label { font-size: 12px; color: var(--muted); }
+.settings-group label.mark-color-item {
+  flex-direction: row; align-items: center; gap: 5px;
+  color: var(--text); font-size: 12px; cursor: pointer;
+}
+.settings-group label.mark-color-item input[type="color"] {
+  width: 30px; height: 24px; padding: 0; border: 1px solid var(--border);
+  border-radius: 5px; background: var(--panel-2); cursor: pointer;
+}
+/* 「自定义」按钮：沿用当前显示的配色作为起点，之后可各自修改 */
+.mark-color-custom {
+  padding: 6px 12px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--panel-2); color: var(--text); font-size: 12px;
+  cursor: pointer; transition: background .15s ease, color .15s ease;
+}
+.mark-color-custom:hover { background: var(--accent-soft); color: var(--accent); }
+.mark-color-custom.is-active { border-color: var(--accent); color: var(--accent); }
+/* 已读半透明：作为「已读」这一项的专属子项，紧贴取色器下面 */
+.mark-color-read-group { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.settings-group label.mark-alpha-item {
+  flex-direction: column; align-items: stretch; gap: 2px;
+  color: var(--text); font-size: 11px;
+}
+.settings-group label.mark-alpha-item input[type="range"] { width: 96px; }
 
 /* 音色下拉：原生 select 只作显示按钮，点开用挂在 body 上的限高浮层（最多 10 行，再多内部滚动） */
 .voice-select { cursor: pointer; }
