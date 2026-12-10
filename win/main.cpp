@@ -690,7 +690,7 @@ RECT VisibleWindowRect(HWND hwnd) {
 }
 
 int FitWidthForWork(int workW) {
-    int width = static_cast<int>(workW * 0.45);
+    int width = static_cast<int>(workW * 0.60);
     return width < 480 ? 480 : width;
 }
 
@@ -710,7 +710,7 @@ bool WindowIsFitted(HWND hwnd) {
     return closeTo(vis.top, work.top) && closeTo(vis.bottom, work.bottom) && closeTo(w, expectedW);
 }
 
-// 窗口贴合：上边贴屏幕顶、下边贴任务栏上沿，宽度为所在显示器工作区宽度的 45%。
+// 窗口贴合：上边贴屏幕顶、下边贴任务栏上沿，宽度为所在显示器工作区宽度的 60%。
 // 水平位置保留点击时窗口的当前左坐标（不强行贴到屏幕左侧），只在超出可用区时向内收。
 // 关键：用窗口所在显示器的 rcWork（不是主屏 SPI_GETWORKAREA），多屏/虚拟显示器才不会贴错屏。
 void FitWindow(HWND hwnd) {

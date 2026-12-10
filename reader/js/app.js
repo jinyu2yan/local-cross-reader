@@ -5440,7 +5440,7 @@
       renderHistory();
       toast('阅读历史已清空');
     };
-    // Windows 窗口贴合：只给 WebView2 壳显示，点一下让窗口上贴屏幕、下贴任务栏、宽 45%。
+    // Windows 窗口贴合：只给 WebView2 壳显示，点一下让窗口上贴屏幕、下贴任务栏、宽 60%。
     const fitBtn = $('#btn-fit-window');
     const isWinShell = window.__READER_PLATFORM__ === 'win' ||
       !!(window.chrome && window.chrome.webview);
@@ -5450,7 +5450,7 @@
         fitBtn.onclick = () => {
           if (window.chrome && window.chrome.webview) {
             window.chrome.webview.postMessage({ type: 'window-fit' });
-            toast('窗口已贴合：上贴屏幕、下贴任务栏、宽 45%');
+            toast('窗口已贴合：上贴屏幕、下贴任务栏、宽 60%');
           }
         };
       }

@@ -98,6 +98,13 @@ __pycache__/
 Thumbs.db
 
 # ===== 本地项目数据（不公开）=====
+# ===== 个人开发/调试/发布脚本（仅本地使用，不上传 GitHub）=====
+_打开电脑版.bat
+手动导出APK.bat
+发布GitHub更新.bat
+GITHUB_PUBLISH_INFO.md
+android/一键安装到手机*.bat
+reader/.tmp-*
 .workbuddy/
 
 # ===== 分发必需的二进制（放在最后，覆盖上面的 *.exe / *.dll 排除）=====

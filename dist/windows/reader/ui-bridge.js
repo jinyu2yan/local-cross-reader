@@ -502,11 +502,16 @@
         if (!items[idx].classList.contains('active')) items[idx].click();
       }, 150);
     });
-    on('#r-search', 'click', () => {
+    const openSearch = () => {
       closePops();
       $('#searchbox').hidden = false;
       setTimeout(() => { const i = $('#inbook-search'); if (i) { i.focus(); emit(i, 'input'); } }, 0);
-    });
+    };
+    on('#r-search', 'click', openSearch);
+    on('#r-copy', 'click', () => press($('#copy-menu-chapter')));
+    on('#r-copy', 'contextmenu', e => { e.preventDefault(); press($('#copy-menu-visible')); });
+    on('#r-mobile-play', 'click', () => press($('#btn-mobile-play')));
+    on('#r-mobile-speed', 'click', () => openPane('listen'));
     on('#search-x', 'click', () => { $('#searchbox').hidden = true; });
     on('#slot-search-results', 'click', e => { if (e.target.closest('.search-item')) setTimeout(() => { $('#searchbox').hidden = true; }, 0); });
     on('#r-look', 'click', e => { openPop('#pop-look', e.currentTarget); syncControls(); });
@@ -522,6 +527,8 @@
 
     // more menu
     const menu = (sel, fn) => on(sel, 'click', () => { closePops(); fn(); });
+    menu('#m-jump-read', () => press($('#menu-jump-read')));
+    menu('#m-search', openSearch);
     menu('#m-bm', () => press($('#btn-add-bookmark')));
     menu('#m-copy-p', () => press($('#copy-menu-visible')));
     menu('#m-copy-c', () => press($('#copy-menu-chapter')));

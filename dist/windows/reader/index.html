@@ -245,11 +245,12 @@
         <button class="icon-btn" id="back" title="返回书架"><svg class="g"><use href="#g-back"/></svg></button>
         <div class="rt-title"><div class="rt-book" id="rt-book"></div><div class="rt-ch" id="rt-ch"></div></div>
         <div class="top-spacer"></div>
-        <button class="icon-btn" id="r-search" title="在书中搜索"><svg class="g"><use href="#g-search"/></svg></button>
-        <button class="icon-btn" id="r-look" title="外观：主题、字体、字号、行距"><svg class="g"><use href="#g-type"/></svg></button>
-        <button class="icon-btn hide-phone" id="r-listen" title="听书"><svg class="g"><use href="#g-headphones"/></svg></button>
-        <button class="icon-btn bell-btn" title="通知"><svg class="g"><use href="#g-bell"/></svg><i class="badge-dot" hidden></i></button>
-        <button class="icon-btn" id="r-more" title="更多：书签、复制、识别书名"><svg class="g"><use href="#g-more"/></svg></button>
+        <button class="icon-btn bell-btn" title="消息记录"><svg class="g"><use href="#g-bell"/></svg><i class="badge-dot" hidden></i></button>
+        <button class="icon-btn" id="r-copy" title="左键复制本章，右键复制本屏"><svg class="g"><use href="#g-copy"/></svg></button>
+        <button class="icon-btn" id="r-look" title="文字排版（字号 / 行距 / 主题）"><svg class="g"><use href="#g-type"/></svg></button>
+        <button class="icon-btn only-phone" id="r-mobile-play" title="播放/暂停朗读"><svg class="g"><use href="#g-play"/></svg></button>
+        <button class="icon-btn only-phone" id="r-mobile-speed" title="播放倍速"><svg class="g"><use href="#g-sliders"/></svg></button>
+        <button class="icon-btn" id="r-more" title="更多功能"><svg class="g"><use href="#g-more"/></svg></button>
       </header>
       <div class="stage" id="stage">
         <div class="paper" id="paper">
@@ -317,11 +318,13 @@
   </div>
 
   <div class="pop menu" id="pop-more" hidden>
+    <button id="m-jump-read"><svg class="g"><use href="#g-book-open"/></svg>跳到最后已读</button>
+    <button id="m-search"><svg class="g"><use href="#g-search"/></svg>搜索书中文字</button>
+    <button id="m-fit" class="b-win-only" hidden><svg class="g"><use href="#g-window"/></svg>贴合窗口（上贴屏幕、下贴任务栏、宽 60%）</button>
+    <hr>
     <button id="m-bm"><svg class="g"><use href="#g-bookmark"/></svg>给当前位置加书签</button>
     <button id="m-copy-p"><svg class="g"><use href="#g-copy"/></svg>复制本屏</button>
     <button id="m-copy-c"><svg class="g"><use href="#g-copy"/></svg>复制本章</button>
-    <button id="m-fit" class="b-win-only" hidden><svg class="g"><use href="#g-window"/></svg>贴合窗口（上贴屏幕、下贴任务栏、宽 45%）</button>
-    <hr>
     <button id="m-detect"><svg class="g"><use href="#g-sparkle"/></svg>重新识别书名</button>
   </div>
 
@@ -358,7 +361,7 @@
     <button class="tool-btn" id="btn-look" title="文字排版（字号 / 行距 / 主题），边调边看效果" aria-pressed="false"><span class="tool-ico">Aa</span><span class="tool-label">文本</span></button>
     <button class="tool-btn mobile-only" id="btn-mobile-play" title="播放/暂停朗读"><span class="tool-ico"><svg class="ico js-playico" aria-hidden="true"><use href="#i-play"/></svg></span></button>
     <button class="tool-btn mobile-speed-btn" id="btn-speed" title="播放倍速（只改播放速度，不重合成）"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-fast"/></svg></span><span class="tool-label">倍速</span></button>
-    <button class="tool-btn win-only topmore-fold" id="btn-fit-window" title="窗口贴合：上方贴紧屏幕、下方贴任务栏、宽度占屏 45%"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg></span><span class="tool-label">贴合窗口</span></button>
+    <button class="tool-btn win-only topmore-fold" id="btn-fit-window" title="窗口贴合：上方贴紧屏幕、下方贴任务栏、宽度占屏 60%"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg></span><span class="tool-label">贴合窗口</span></button>
     <button class="tool-btn" id="btn-topmore" title="更多功能"><span class="tool-ico"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg></span></button>
     <input type="file" id="file-input" accept=".txt,.epub,.pdf,.mobi,.azw3,text/plain,application/epub+zip,application/pdf" multiple hidden>
   </header>
