@@ -5368,6 +5368,20 @@
     // EPUB 正文渲染在 iframe 内，焦点一旦进入正文，keydown 只落在 iframe 文档、
     // 不会冒泡到主文档。把同一套切换逻辑暴露给 iframe 的 keydown 桥接调用。
     window.readerToggleTtsPlayPause = () => toggleTtsPlayPause();
+    // 手机/电脑从后台切回前台时，自动清掉按钮等非输入控件上残留的焦点框，防止安卓 WebView 恢复焦点画框或引起画面跳动
+    const clearStaleControlFocus = () => {
+      try {
+        const a = document.activeElement;
+        if (a && a !== document.body && a !== document.documentElement && !isTypingTarget(a) && typeof a.blur === 'function') {
+          a.blur();
+        }
+      } catch (e) { /* ignore */ }
+    };
+    window.addEventListener('focus', clearStaleControlFocus);
+    window.addEventListener('pageshow', clearStaleControlFocus);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') clearStaleControlFocus();
+    });
     // 朗读快捷键（阅读页/侧栏通用）：空格=播放暂停，a/s/d/g=倍速 -1/-0.2/+0.2/+1，
     // r=当前倍速与 1 倍互换；焦点在要打字的地方时不拦截。
     document.addEventListener('keydown', event => {
