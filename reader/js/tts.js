@@ -249,7 +249,10 @@ window.TTS = (function () {
     const cur = units[index];
     // 只有真正读出声音的那一句才标已读。失败重试、系统语音出错、
     // 标题句被下一句音频覆盖这类「跳过」只推进游标，不划黄标。
-    if (markRead !== false && cur) callbacks.onEnd(cur, index);
+    if (markRead !== false && cur) {
+      try { callbacks.onEnd(cur, index); }
+      catch (e) { diag('ERR', 'onEnd 回调异常（已忽略并继续下一句）: ' + errText(e)); }
+    }
     // 命中旧整句音频时，这段音频一次读掉了同一旧整句拆出的多个新短句。
     // 只推进游标跳过这些短句，不再逐句标已读：一段旧音频可能横跨好几页，
     // 画面是跳过去的、用户没跟着读，逐句标黄就成了「明明没读却说读过」，

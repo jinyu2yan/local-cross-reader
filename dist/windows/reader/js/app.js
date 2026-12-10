@@ -4864,7 +4864,8 @@
       if (vis.indexOf(text) >= 0) end = i;
       else if (end >= 0) break;
     }
-    TTS.setScopeEnd(end >= base ? end : base);
+    // 若屏幕可见文本没匹配到任何句子（例如 EPUB iframe 刚切页未稳定），绝不夹成 scopeEnd=base（会变成每读 1 句就停！）
+    TTS.setScopeEnd(end >= base ? end : -1);
   }
 
   // 播放/暂停切换：朗读中→暂停，暂停中→继续，未朗读→从选区或当前句开始。
