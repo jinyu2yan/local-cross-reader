@@ -118,15 +118,13 @@
             <button class="icon-btn lg" id="pl-next" title="下一句"><svg class="g"><use href="#g-next"/></svg></button>
           </div>
           <div class="player-sub"><button class="btn btn-soft sm" id="pl-stop">停止朗读</button><button class="btn btn-soft sm only-phone" id="pl-exit" title="停止朗读并清掉正文里的朗读蓝线、已读黄标和离线语音下划线">退出朗读状态</button></div>
-          <div class="field-row speed-row">
-            <div class="chips" id="speed-chips"><button data-r="0.75">0.75×</button><button data-r="1">1×</button><button data-r="1.25">1.25×</button><button data-r="1.5">1.5×</button><button data-r="2">2×</button></div>
-          </div>
           <div class="b-slot" id="slot-speed"></div>
           <p class="note tight">只改变播放快慢，不会重新生成语音。</p>
         </div>
 
         <div class="group">
           <label class="row"><span class="row-main"><span class="row-title">读完本页就停</span><span class="row-sub">读完当前这一页后自动停止，不往下读</span></span><input type="checkbox" class="switch" id="only-ch"></label>
+          <label class="row only-desk"><span class="row-main"><span class="row-title">听书栏展开时保留右下角悬浮条</span><span class="row-sub">左侧听书边栏打开时，右下角仍显示快捷悬浮控制条</span></span><input type="checkbox" class="switch" id="mini-keep-show" checked></label>
         </div>
 
         <details class="card-fold" id="offline-fold">
@@ -280,9 +278,22 @@
         </div>
       </footer>
       <div class="mini" id="mini" hidden>
-        <button class="mini-play" id="mini-play" title="播放 / 暂停"><svg class="g"><use href="#g-pause"/></svg></button>
-        <div class="mini-text"><span class="mini-voice" id="mini-voice"></span><span id="mini-line"></span></div>
-        <button class="icon-btn sm" id="mini-open" title="展开听书"><svg class="g"><use href="#g-headphones"/></svg></button>
+        <div class="mini-main">
+          <button class="mini-play" id="mini-play" title="播放 / 暂停"><svg class="g"><use href="#g-pause"/></svg></button>
+          <div class="mini-text"><span class="mini-voice" id="mini-voice"></span><span id="mini-line"></span></div>
+          <button class="icon-btn sm mini-toggle" id="mini-toggle" title="展开/收起快捷控制（上一句 / 下一句 / 倍速）" aria-expanded="false"><svg class="g"><use href="#g-down"/></svg></button>
+        </div>
+        <div class="mini-extra" id="mini-extra" hidden>
+          <div class="mini-nav">
+            <button class="icon-btn sm" id="mini-prev" title="上一句"><svg class="g"><use href="#g-prev"/></svg></button>
+            <button class="icon-btn sm" id="mini-next" title="下一句"><svg class="g"><use href="#g-next"/></svg></button>
+          </div>
+          <div class="mini-speed">
+            <button class="mini-rate-btn" id="mini-rate-dn" title="减速 -0.1×">−</button>
+            <button class="mini-rate-val" id="mini-rate-val" title="点击恢复 1.0×">1.0×</button>
+            <button class="mini-rate-btn" id="mini-rate-up" title="加速 +0.1×">+</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>

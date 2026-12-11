@@ -713,7 +713,8 @@
     // speed
     const rate = text('#playback-rate-val') || '1.0x';
     const rnum = parseFloat(rate) || 1;
-    $$('#speed-chips button').forEach(b => b.classList.toggle('active', Math.abs(Number(b.dataset.r) - rnum) < 0.001));
+    const miniRateEl = $('#mini-rate-val');
+    if (miniRateEl) miniRateEl.textContent = rnum.toFixed(1) + '×';
     const voiceSel = $('#set-tts-voice');
     const voice = voiceSel && voiceSel.selectedIndex >= 0 ? (voiceSel.options[voiceSel.selectedIndex].textContent || '') : '';
     $('#mini-voice').textContent = (voice ? voice + ' · ' : '') + rate;
@@ -737,8 +738,11 @@
     updateMini();
   }
   function updateMini() {
+    const keepEl = $('#mini-keep-show');
+    const keepOnDesk = !isPhone() && (!keepEl || keepEl.checked);
+    const listenOpen = body.classList.contains('pane-open') && body.dataset.pane === 'listen';
     const show = body.dataset.view === 'reader' && body.classList.contains('tts-active') &&
-      !(body.classList.contains('pane-open') && body.dataset.pane === 'listen');
+      (!listenOpen || keepOnDesk);
     $('#mini').hidden = !show;
   }
   function refreshSettingsPane() {
@@ -998,11 +1002,39 @@
       setView('reader');
       if (body.dataset.mobileView === 'reader') press($('#bottom-nav button[data-panel="reader"]'));
     });
-    on('#mini-open', 'click', () => openPane('listen'));
-    $$('#speed-chips button').forEach(b => b.addEventListener('click', () => {
-      if (window.readerSetRate) window.readerSetRate(Math.round(Number(b.dataset.r) * 100));
+    on('#mini-toggle', 'click', () => {
+      const box = $('#mini'), ex = $('#mini-extra'), btn = $('#mini-toggle');
+      if (!box || !ex || !btn) return;
+      const open = ex.hidden;
+      ex.hidden = !open;
+      box.classList.toggle('expanded', open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    on('#mini-prev', 'click', () => press($('#tts-prev')));
+    on('#mini-next', 'click', () => press($('#tts-next')));
+    const stepMiniRate = delta => {
+      const cur = parseFloat(text('#playback-rate-val')) || 1;
+      const next = Math.max(50, Math.min(300, Math.round((cur + delta) * 100)));
+      if (window.readerSetRate) window.readerSetRate(next);
       setTimeout(mirrorStatus, 30);
-    }));
+    };
+    on('#mini-rate-dn', 'click', () => stepMiniRate(-0.1));
+    on('#mini-rate-up', 'click', () => stepMiniRate(0.1));
+    on('#mini-rate-val', 'click', () => {
+      if (window.readerSetRate) window.readerSetRate(100);
+      setTimeout(mirrorStatus, 30);
+    });
+    const keepMiniEl = $('#mini-keep-show');
+    if (keepMiniEl) {
+      try {
+        const saved = localStorage.getItem('reader.miniKeepShow');
+        if (saved !== null) keepMiniEl.checked = saved !== '0';
+      } catch (e) { /* ignore */ }
+      keepMiniEl.addEventListener('change', () => {
+        try { localStorage.setItem('reader.miniKeepShow', keepMiniEl.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+        updateMini();
+      });
+    }
     on('#only-ch', 'change', e => setChecked($('#set-only-chapter'), e.target.checked));
     on('#offline-fold', 'toggle', e => {
       const pd = $('#prebuilt-details');

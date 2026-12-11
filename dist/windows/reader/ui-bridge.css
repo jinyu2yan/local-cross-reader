@@ -199,3 +199,21 @@ button:focus:not(:focus-visible), summary:focus:not(:focus-visible), a:focus:not
 .cover-audio[hidden] { display: none !important; }
 .card-audio-info { padding: 6px 12px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .pb-size-summary { padding: 8px 10px; margin-bottom: 10px; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 500; }
+
+/* expandable floating mini player */
+#mini.mini { flex-direction: column; align-items: stretch; gap: 0; padding: 7px 8px 7px 7px; border-radius: 26px; }
+#mini.mini.expanded { border-radius: 18px; }
+.mini-main { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
+.mini-toggle svg { transition: transform .18s ease; }
+#mini.expanded .mini-toggle svg { transform: rotate(180deg); }
+.mini-extra { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.mini-extra[hidden] { display: none !important; }
+.mini-nav { display: flex; align-items: center; gap: 4px; }
+.mini-speed { display: flex; align-items: center; gap: 4px; background: var(--surface-2); padding: 2px 4px; border-radius: 999px; }
+.mini-rate-btn { width: 26px; height: 26px; border-radius: 50%; border: 0; background: transparent; color: var(--text);
+  font-size: 15px; font-weight: 700; cursor: pointer; display: grid; place-items: center; }
+.mini-rate-btn:hover { background: var(--surface-3); }
+.mini-rate-val { min-width: 44px; height: 26px; padding: 0 6px; border-radius: 999px; border: 0; background: transparent;
+  color: var(--accent); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; }
+.mini-rate-val:hover { background: var(--surface-3); }
