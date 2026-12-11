@@ -98,13 +98,32 @@ window.Bookmarks = (function () {
     return mergeById(local, remote);
   }
 
+  // 清理历史版本因 BM_PREFIX 包含 DEL_PREFIX 导致的递归垃圾键（reader.bookmarks.deleted.deleted.*）
+  function purgeBadKeys() {
+    try {
+      const bad = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(DEL_PREFIX + 'deleted.')) bad.push(key);
+      }
+      bad.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+    } catch (e) { /* ignore */ }
+  }
+
   function exportAll() {
     const result = { bookmarks: {}, progress: {}, deleted: {} };
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key.startsWith(BM_PREFIX)) result.bookmarks[key.slice(BM_PREFIX.length)] = readJson(key, []);
-      if (key.startsWith(PG_PREFIX)) result.progress[key.slice(PG_PREFIX.length)] = readJson(key, null);
-      if (key.startsWith(DEL_PREFIX)) result.deleted[key.slice(DEL_PREFIX.length)] = readJson(key, []);
+      if (!key) continue;
+      if (key.startsWith(DEL_PREFIX)) {
+        const id = key.slice(DEL_PREFIX.length);
+        if (id && !id.startsWith('deleted.')) result.deleted[id] = readJson(key, []);
+      } else if (key.startsWith(BM_PREFIX)) {
+        const id = key.slice(BM_PREFIX.length);
+        if (id && !id.startsWith('deleted.')) result.bookmarks[id] = readJson(key, []);
+      } else if (key.startsWith(PG_PREFIX)) {
+        result.progress[key.slice(PG_PREFIX.length)] = readJson(key, null);
+      }
     }
     return result;
   }
@@ -112,6 +131,7 @@ window.Bookmarks = (function () {
   function importAll(data) {
     if (!data) return;
     Object.keys(data.bookmarks || {}).forEach(id => {
+      if (!id || id.startsWith('deleted.')) return;
       const localDeleted = deleted(id);
       const remoteDeleted = (data.deleted && data.deleted[id]) || [];
       const allDeleted = mergeTombstones(localDeleted, remoteDeleted);
@@ -122,6 +142,7 @@ window.Bookmarks = (function () {
       writeJson(BM_PREFIX + id, merged);
     });
     Object.keys(data.deleted || {}).forEach(id => {
+      if (!id || id.startsWith('deleted.')) return;
       if (data.bookmarks && Object.prototype.hasOwnProperty.call(data.bookmarks, id)) return;
       writeJson(DEL_PREFIX + id, mergeTombstones(deleted(id), data.deleted[id]));
       writeJson(BM_PREFIX + id, list(id));
@@ -133,5 +154,6 @@ window.Bookmarks = (function () {
     });
   }
 
+  purgeBadKeys();
   return { list, add, remove, getProgress, setProgress, exportAll, importAll };
 })();

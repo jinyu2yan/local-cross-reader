@@ -485,11 +485,18 @@ button.row:hover, label.row:hover, summary.row:hover { background: color-mix(in 
   .pane-head { padding: 8px 10px 6px 20px; }
   body[data-view="library"] .pane-close { display: none; }
   body[data-view="library"].pane-open .side { height: calc(100dvh - 64px); bottom: 64px; border-radius: 0; box-shadow: none; transition: none; }
+  /* 阅读面板展开时底栏五按钮浮在面板之上，面板上移给底栏留出空间，再点同一按钮即可关闭 */
+  /* 底栏只要显示（chrome-on）就始终在最前面，pop sheet / 面板都不能盖住它 */
+  body.chrome-on #v-reader .bottombar { z-index: 45; }
+  body.pane-open[data-view="reader"] #v-reader .bottombar { z-index: 45; transform: none; opacity: 1; }
+  body.pane-open[data-view="reader"] .side { bottom: calc(104px + env(safe-area-inset-bottom, 0px)); height: calc(86dvh - 104px - env(safe-area-inset-bottom, 0px)); }
+  body.pane-open[data-view="reader"][data-pane="toc"] .side { height: calc(72dvh - 104px - env(safe-area-inset-bottom, 0px)); }
   body[data-view="library"].pane-open .scrim { display: none; }
   body[data-view="library"] .sheet-grabber { display: none; }
   body[data-view="library"] .pane-head h2 { font-size: 24px; padding-top: 12px; }
 
-  .pop:not(.menu) { left: 0 !important; right: 0 !important; top: auto !important; bottom: 0; width: 100%; max-width: none; border-radius: 22px 22px 0 0; padding: 18px 18px calc(20px + env(safe-area-inset-bottom, 0)); animation: sheet-in .25s var(--ease); max-height: 80dvh; }
+  /* 底部 sheet 上移给常驻底栏让出空间，外观/更多等 pop 不再压住五个按钮 */
+  .pop:not(.menu) { left: 0 !important; right: 0 !important; top: auto !important; bottom: calc(104px + env(safe-area-inset-bottom, 0px)); width: 100%; max-width: none; border-radius: 22px 22px 0 0; padding: 18px 18px calc(20px + env(safe-area-inset-bottom, 0)); animation: sheet-in .25s var(--ease); max-height: calc(80dvh - 104px - env(safe-area-inset-bottom, 0px)); }
   @keyframes sheet-in { from { transform: translateY(40%); opacity: .3; } }
   .searchbox { top: 8px; }
 }

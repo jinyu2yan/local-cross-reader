@@ -160,13 +160,14 @@
   const LEGACY_PANEL = { toc: 'toc', marks: 'bookmarks', listen: 'ai', settings: 'sync' };
   function openPane(pane, sub) {
     if (!pane) return;
-    if (pane === body.dataset.pane && !isPhone() && !sub) { closePane(); return; }
+    if (pane === body.dataset.pane && !sub) { closePane(); return; }
     closePops();
     body.dataset.pane = pane;
     body.classList.add('pane-open');
     $$('.pane').forEach(p => p.classList.toggle('active', p.dataset.pane === pane));
     $$('.rail-btn').forEach(b => b.classList.toggle('active', b.dataset.pane === pane));
-    $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === pane));
+    const tabKey = (pane === 'marks' && sub === 'hist') ? 'history' : pane;
+    $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tabKey));
     let legacy = LEGACY_PANEL[pane];
     if (pane === 'marks') {
       const v = sub || 'bm';
@@ -896,7 +897,12 @@
     const pp = $('#tts-playpause');
     const playing = !!(pp && pp.querySelector('.js-playico use') && pp.querySelector('.js-playico use').getAttribute('href') === '#i-pause');
     const ttsActive = !!(pp && pp.classList.contains('active'));
-    [$('#pl-play use'), $('#mini-play use')].forEach(u => u && u.setAttribute('href', playing ? '#g-pause' : '#g-play'));
+    [$('#pl-play use'), $('#mini-play use'), $('#r-mobile-play use')].forEach(u => u && u.setAttribute('href', playing ? '#g-pause' : '#g-play'));
+    const mPlay = $('#r-mobile-play');
+    if (mPlay) {
+      mPlay.classList.toggle('active', ttsActive);
+      mPlay.title = playing ? '暂停朗读' : '播放朗读';
+    }
     body.classList.toggle('tts-active', ttsActive);
     // speed
     const rate = text('#playback-rate-val') || '1.0x';
@@ -927,10 +933,10 @@
   }
   function updateMini() {
     const keepEl = $('#mini-keep-show');
-    const keepOnDesk = !isPhone() && (!keepEl || keepEl.checked);
+    const keepOn = !keepEl || keepEl.checked;
     const listenOpen = body.classList.contains('pane-open') && body.dataset.pane === 'listen';
     const show = body.dataset.view === 'reader' && body.classList.contains('tts-active') &&
-      (!listenOpen || keepOnDesk);
+      (!listenOpen || keepOn);
     $('#mini').hidden = !show;
   }
   function refreshSettingsPane() {
@@ -1045,7 +1051,8 @@
     // navigation
     $$('.rail-btn[data-go="library"], .tabbar [data-tab="library"]').forEach(b => b.addEventListener('click', () => { closePane(true); setView('library'); }));
     $$('.rail-btn[data-pane], .phone-tools [data-pane]').forEach(b => b.addEventListener('click', () => openPane(b.dataset.pane)));
-    $$('.tabbar [data-tab="listen"], .tabbar [data-tab="settings"]').forEach(b => b.addEventListener('click', () => openPane(b.dataset.tab)));
+    $$('.tabbar [data-tab="settings"]').forEach(b => b.addEventListener('click', () => openPane(b.dataset.tab)));
+    $$('.tabbar [data-tab="history"]').forEach(b => b.addEventListener('click', () => openPane('marks', 'hist')));
     $$('.pane-close').forEach(b => b.addEventListener('click', () => closePane()));
     on('#scrim', 'click', () => closePane());
     on('#back', 'click', () => { closePane(true); setView('library'); });

@@ -233,6 +233,8 @@ button:focus:not(:focus-visible), summary:focus:not(:focus-visible), a:focus:not
 @media (max-width: 760px), (max-height: 520px) {
   #mini.mini { left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
   body.chrome-on #mini.mini { bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
+  /* 听书面板展开时悬浮播放条浮在面板上方，开关打开即显示 */
+  body.pane-open[data-pane="listen"] #mini.mini:not([hidden]) { bottom: calc(86dvh + 8px + env(safe-area-inset-bottom, 0px)); z-index: 32; }
   .mini-rate-btn { width: 34px; height: 34px; font-size: 17px; }
   .mini-rate-val { height: 34px; min-width: 52px; font-size: 13.5px; }
   .mini-speed { padding: 4px 8px; gap: 4px; }

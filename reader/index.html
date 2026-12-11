@@ -124,7 +124,7 @@
 
         <div class="group">
           <label class="row"><span class="row-main"><span class="row-title">读完本页就停</span><span class="row-sub">读完当前这一页后自动停止，不往下读</span></span><input type="checkbox" class="switch" id="only-ch"></label>
-          <label class="row only-desk"><span class="row-main"><span class="row-title">听书栏展开时保留右下角悬浮条</span><span class="row-sub">左侧听书边栏打开时，右下角仍显示快捷悬浮控制条</span></span><input type="checkbox" class="switch" id="mini-keep-show" checked></label>
+          <label class="row"><span class="row-main"><span class="row-title">听书面板展开时保留悬浮播放条</span><span class="row-sub">打开听书面板时，底部仍显示可控制的悬浮播放条</span></span><input type="checkbox" class="switch" id="mini-keep-show" checked></label>
         </div>
 
         <details class="card-fold" id="offline-fold">
@@ -248,10 +248,9 @@
         <div class="rt-title"><div class="rt-book" id="rt-book"></div><div class="rt-ch" id="rt-ch"></div></div>
         <div class="top-spacer"></div>
         <button class="icon-btn bell-btn" title="消息记录"><svg class="g"><use href="#g-bell"/></svg><i class="badge-dot" hidden></i></button>
-        <button class="icon-btn" id="r-copy" title="左键复制本章，右键复制本屏"><svg class="g"><use href="#g-copy"/></svg></button>
-        <button class="icon-btn" id="r-look" title="文字排版（字号 / 行距 / 主题）"><svg class="g"><use href="#g-type"/></svg></button>
+        <button class="icon-btn only-desk" id="r-copy" title="左键复制本章，右键复制本屏"><svg class="g"><use href="#g-copy"/></svg></button>
+        <button class="icon-btn only-desk" id="r-look" title="文字排版（字号 / 行距 / 主题）"><svg class="g"><use href="#g-type"/></svg></button>
         <button class="icon-btn only-phone" id="r-mobile-play" title="播放/暂停朗读"><svg class="g"><use href="#g-play"/></svg></button>
-        <button class="icon-btn only-phone" id="r-mobile-speed" title="播放倍速"><svg class="g"><use href="#g-sliders"/></svg></button>
         <button class="icon-btn" id="r-more" title="更多功能"><svg class="g"><use href="#g-more"/></svg></button>
       </header>
       <div class="stage" id="stage">
@@ -272,9 +271,9 @@
         </div>
         <div class="phone-tools">
           <button data-pane="toc"><svg class="g"><use href="#g-list"/></svg>目录</button>
+          <button data-pane="marks"><svg class="g"><use href="#g-bookmark"/></svg>书签</button>
           <button data-pane="listen"><svg class="g"><use href="#g-headphones"/></svg>听书</button>
           <button id="p-look"><svg class="g"><use href="#g-type"/></svg>外观</button>
-          <button data-pane="marks"><svg class="g"><use href="#g-bookmark"/></svg>书签</button>
           <button data-pane="settings"><svg class="g"><use href="#g-gear"/></svg>设置</button>
         </div>
       </footer>
@@ -302,7 +301,7 @@
   <!-- phone tab bar (library level) -->
   <nav class="tabbar" id="tabbar">
     <button class="active" data-tab="library"><svg class="g"><use href="#g-books"/></svg>书架</button>
-    <button data-tab="listen"><svg class="g"><use href="#g-headphones"/></svg>听书</button>
+    <button data-tab="history"><svg class="g"><use href="#g-clock"/></svg>历史</button>
     <button data-tab="settings"><svg class="g"><use href="#g-gear"/></svg>设置</button>
   </nav>
 

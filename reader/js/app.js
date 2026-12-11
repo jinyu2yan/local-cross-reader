@@ -546,8 +546,11 @@
   // - 手机：朗读中/从朗读回正文(voiceMarks=1)=on，退出朗读(ttsExited=1)=off
   function syncMarksVisibility() {
     if (!document.body) return;
+    const prev = document.body.dataset.marks;
+    const ttsPlaying = !!(window.TTS && TTS.state && TTS.state().playing);
     let visible;
     if (document.body.dataset.ttsExited === '1') visible = false;
+    else if (ttsPlaying) visible = true;
     else if (document.body.dataset.mobileView) visible = document.body.dataset.voiceMarks === '1';
     else visible = document.body.dataset.panel === 'ai';
     document.body.dataset.marks = visible ? 'on' : 'off';
@@ -558,6 +561,13 @@
         if (d && d.documentElement) d.documentElement.dataset.marks = visible ? 'on' : 'off';
       }
     } catch (e) { /* ignore */ }
+    // 从隐藏切回显示时，立即按持久化记录重画已读黄标（开书时 marks=off 会跳过首屏绘制）
+    if (visible && prev !== 'on' && adapter) {
+      try {
+        if (adapter.syncPanelState) adapter.syncPanelState();
+        else if (adapter.refreshReadMarks) adapter.refreshReadMarks();
+      } catch (e) { /* ignore */ }
+    }
   }
   window.readerSyncMarksVisibility = syncMarksVisibility;
 
@@ -597,7 +607,10 @@
     if (name === 'settings') { toggleLookFloat(true); return; }
     // 语音标记（预合成下划线 + 已读黄标）：进朗读面板就打开，朗读中点「阅读」回正文
     // 保留显示；退出朗读时由 clearReadingHighlights(full) 清掉。桌面端不看这个标志。
-    if (name === 'ai') document.body.dataset.voiceMarks = '1';
+    if (name === 'ai') {
+      document.body.dataset.voiceMarks = '1';
+      document.body.dataset.ttsExited = '';
+    }
     document.body.dataset.panel = name;
     syncMarksVisibility();
     $$('.tab').forEach(tab => tab.classList.toggle('active', tab.dataset.panel === name));
@@ -621,7 +634,9 @@
     if (name === 'history') renderHistory();
     if (name === 'toc') renderToc();
     // EPUB 高亮在 iframe 内，切页后需重注入样式以同步"已读标记仅在朗读页显示"
+    // TXT/MOBI/PDF 无 syncPanelState，切进听书面板时补调 refreshReadMarks 重套已读黄标
     if (adapter && adapter.syncPanelState) adapter.syncPanelState();
+    else if (name === 'ai' && adapter && adapter.refreshReadMarks) adapter.refreshReadMarks();
     saveUiState();
   }
 
@@ -1106,8 +1121,16 @@
           const best = all.sort((a, b) => b.code - a.code)[0];
           setVal(best.source === 'github' ? valGithub : valPc, label(best), 'best');
           if (elRemote) { elRemote.textContent = String(best.code); elRemote.classList.remove('new'); }
-          setStatus('已是最新版本，无需更新。');
-          setDetail('本机（' + local + '）已不低于 GitHub 与电脑上的版本，无需更新。');
+          if (best.url && best.code === local) {
+            // 同版本号安卓原生支持覆盖安装且保留全部数据：放开「重新下载安装」方便重装最新同版包
+            remoteInfo = best;
+            setStatus('当前已是最新版本（' + (best.name ? 'v' + best.name + ' / ' : '') + best.code + '）。');
+            setDetail('来源：' + label(best) + '。同版本可直接点「重新下载安装」覆盖重装，不会丢书架和记录。');
+            if (installBtn) { installBtn.classList.remove('hidden'); installBtn.disabled = false; installBtn.textContent = '重新下载安装'; }
+          } else {
+            setStatus('本机版本（' + local + '）高于可用源（' + best.code + '）。');
+            setDetail('安卓系统不支持低版本覆盖高版本，请先导出更高版本号的 APK 后再更新。');
+          }
         } else {
           if (elRemote) elRemote.textContent = '—';
           setStatus('暂时无法获取版本信息。', 'error');
@@ -5038,7 +5061,10 @@
         // 朗读停止/暂停后撤掉 epub.js 归零保护窗，避免挡住换章、切书时正常的回到章首。
         if (/停止|暂停/.test(String(status))) window.__ttsFollowUntil = 0;
         // 重新开始朗读：解除「退出朗读模式」时设的标记抑制，已读/预合成标记恢复正常显示。
-        if (String(status).indexOf('朗读中') === 0 && document.body) document.body.dataset.ttsExited = '';
+        if (String(status).indexOf('朗读中') === 0 && document.body) {
+          document.body.dataset.ttsExited = '';
+          document.body.dataset.voiceMarks = '1';
+        }
         syncMarksVisibility();
         if (status === '已暂停') setTtsButtons('pause');
         else if (String(status).indexOf('朗读中') === 0) setTtsButtons('play');
@@ -5803,6 +5829,8 @@
   async function init() {
     Settings.load();
     Settings.apply();
+    // 已读黄标已迁移到 IndexedDB 按书分存，开书和首次同步前先加载完成
+    try { if (window.ReadMarks && ReadMarks.ready) await ReadMarks.ready(); } catch (e) { /* ignore */ }
     syncMarksVisibility();  // 初始化标记显隐真相源（改色不会重算，只有状态变化才更新）
     // 繁简转换结果从本地保存载入（不阻塞启动）：重启后正文/朗读/匹配的繁简转换
     // 直接读已保存的结果，不用重新逐字转换。新结果由 zhconv 自动批量写回本地。

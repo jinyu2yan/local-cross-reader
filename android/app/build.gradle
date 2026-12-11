@@ -11,8 +11,8 @@ android {
         applicationId "com.example.localreader"
         minSdk 24
         targetSdk 35
-        versionCode 289
-        versionName "3.180"
+        versionCode 294
+        versionName "3.184"
     }
 
     signingConfigs {
