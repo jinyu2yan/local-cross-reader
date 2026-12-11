@@ -264,17 +264,62 @@
   // ---- 全格式封面提取（EPUB / PDF / MOBI / AZW3）+ 自定义封面双端同步 ----
   const COVER_PREFIX = 'lr_cover_v3_';
   const CUSTOM_COVERS_KEY = 'reader.customCovers.v1';
+  const CUSTOM_COVERS_IDB_KEY = '__custom_covers_v1__';
   const coverMem = new Map();
+  const customCoversMem = Object.create(null);
   const coverQueue = [];
   let coverRunning = false;
+  // 启动时清理旧版 lr_cover_v1_/v2_ 释放 localStorage 空间，避免 5MB 爆额导致保存失败
+  try {
+    const rm = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('lr_cover_v1_') || k.startsWith('lr_cover_v2_'))) rm.push(k);
+    }
+    rm.forEach(k => localStorage.removeItem(k));
+  } catch (e) { /* ignore */ }
   function loadCustomCovers() {
     try {
       const d = JSON.parse(localStorage.getItem(CUSTOM_COVERS_KEY) || '{}');
-      return (d && typeof d === 'object') ? d : {};
-    } catch (e) { return {}; }
+      if (d && typeof d === 'object') {
+        Object.keys(d).forEach(k => {
+          if (d[k] && d[k].dataUrl && (!customCoversMem[k] || Number(d[k].updatedAt || 0) > Number(customCoversMem[k].updatedAt || 0))) {
+            customCoversMem[k] = d[k];
+          }
+        });
+      }
+    } catch (e) { /* ignore */ }
+    return Object.assign({}, customCoversMem);
   }
   function saveCustomCovers(map) {
-    try { localStorage.setItem(CUSTOM_COVERS_KEY, JSON.stringify(map || {})); } catch (e) { /* quota */ }
+    Object.keys(map || {}).forEach(k => { if (map[k] && map[k].dataUrl) customCoversMem[k] = map[k]; });
+    // 主存：IndexedDB（不受 localStorage 5MB 限制，重启 100% 不丢）
+    if (window.BookStore && BookStore.putParseCache) {
+      Promise.resolve(BookStore.putParseCache({ key: CUSTOM_COVERS_IDB_KEY, map: Object.assign({}, customCoversMem) })).catch(() => {});
+    }
+    // 辅存：localStorage（尽量同步写入，超额也不丢主存）
+    try { localStorage.setItem(CUSTOM_COVERS_KEY, JSON.stringify(customCoversMem)); } catch (e) { /* quota */ }
+  }
+  async function hydrateCustomCoversFromIdb() {
+    if (!window.BookStore || !BookStore.getParseCache) return;
+    try {
+      const rec = await BookStore.getParseCache(CUSTOM_COVERS_IDB_KEY);
+      const m = rec && rec.map;
+      if (m && typeof m === 'object') {
+        let changed = false;
+        Object.keys(m).forEach(bid => {
+          const inc = m[bid];
+          if (!inc || !inc.dataUrl) return;
+          const prev = customCoversMem[bid];
+          if (!prev || Number(inc.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
+            customCoversMem[bid] = inc;
+            coverMem.set(bid, inc.dataUrl);
+            changed = true;
+          }
+        });
+        if (changed) Object.keys(m).forEach(bid => updateCoverDom(bid));
+      }
+    } catch (e) { /* ignore */ }
   }
   function setCustomCover(bookId, dataUrl) {
     if (!bookId || !dataUrl) return;
@@ -283,6 +328,8 @@
     saveCustomCovers(map);
     coverMem.set(bookId, dataUrl);
     updateCoverDom(bookId);
+    const toastEl = $('#toast');
+    if (toastEl) { toastEl.textContent = '封面已更换并保存'; toastEl.classList.add('show'); setTimeout(() => toastEl.classList.remove('show'), 2200); }
     if (window.Sync && Sync.pushState) {
       Promise.resolve(Sync.pushState({ light: false })).catch(() => {});
     }
@@ -310,6 +357,7 @@
       return changed;
     }
   };
+  hydrateCustomCoversFromIdb();
   function getCachedCover(bookId) {
     if (!bookId) return null;
     if (coverMem.has(bookId)) return coverMem.get(bookId);
