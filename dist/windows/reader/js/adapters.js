@@ -1961,6 +1961,7 @@
         // 直接溢出视口，看起来像左右被裁切。延迟一帧等布局定稿后再按真实宽高居中。
         this.fitScale();
         requestAnimationFrame(() => this.fitScale());
+        this._syncScrollIframeSize();
         this.unlockIframes();
         const loc = this.rendition.currentLocation && this.rendition.currentLocation();
         this.currentHref = (loc && loc.start && loc.start.href) || '';
@@ -2850,9 +2851,32 @@
         else this._restoreScrollRatio(ratio);
       } else {
         this.fitScale();
+        this._syncScrollIframeSize();
         // 见上：没重建也要把被 epub.js 重排冲掉的位置按锚点拉回来。
         if (scroll && anchor) this._restoreAnchor(anchor);
       }
+    }
+
+    // 滚动模式下拖动页边距或缩放窗口时，epub.js 给 .epub-view / iframe 写死的像素宽高不会立刻
+    // 跟随净内容区变化，导致右侧切字或底部截断。实时同步宽度 100% 并按文档真实高度撑开 iframe。
+    _syncScrollIframeSize() {
+      if (this.destroyed || this.mode === 'page' || !this.container) return;
+      const views = this.container.querySelectorAll('.epub-view');
+      views.forEach(view => {
+        view.style.width = '100%';
+        const iframe = view.querySelector('iframe');
+        if (!iframe) return;
+        iframe.style.width = '100%';
+        try {
+          const doc = iframe.contentDocument;
+          if (!doc || !doc.body) return;
+          const h = Math.max(doc.body.scrollHeight || 0, doc.documentElement ? doc.documentElement.scrollHeight : 0);
+          if (h > 40) {
+            iframe.style.height = h + 'px';
+            view.style.height = h + 'px';
+          }
+        } catch (e) { /* ignore */ }
+      });
     }
 
     // 窗口宽度变化统一入口：window.resize 和 ResizeObserver 会对同一次变化各报一次，

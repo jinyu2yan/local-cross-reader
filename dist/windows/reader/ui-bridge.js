@@ -371,7 +371,10 @@
   }
   function saveCachedCover(bookId, dataUrl) {
     coverMem.set(bookId, dataUrl || '');
-    try { localStorage.setItem(COVER_PREFIX + bookId, dataUrl || ''); } catch (e) { /* quota */ }
+    // 提取失败（空串）只记在本次会话内存里，不写 localStorage：否则手机上书还没下载完/
+    // 解析偶发失败一次，就会被永久记成「没有封面」，之后再也不重试。
+    if (!dataUrl) return;
+    try { localStorage.setItem(COVER_PREFIX + bookId, dataUrl); } catch (e) { /* quota */ }
   }
   function applyCoverEl(el, bookId, name) {
     if (!el) return;
@@ -516,7 +519,7 @@
     if (!window.BookStore || !BookStore.getBook) return '';
     const rec = await BookStore.getBook(bookId);
     const buf = rec && (rec.buffer || rec.data);
-    if (!buf) return '';
+    if (!buf) return null; // 书体还没到本机（手机还在下载）：不要记成「无封面」
     const t = String(type || (rec && rec.type) || '').toUpperCase();
     if (t === 'EPUB') return await extractEpubCover(buf);
     if (t === 'PDF') return await extractPdfCover(buf);
@@ -537,6 +540,7 @@
         if (getCachedCover(job.id) !== null) continue;
         try {
           const dataUrl = await extractBookCoverDataUrl(job.id, job.type);
+          if (dataUrl === null) continue; // 书体未就绪，下次渲染书架再试
           saveCachedCover(job.id, dataUrl);
           if (dataUrl) updateCoverDom(job.id);
         } catch (e) { saveCachedCover(job.id, ''); }
@@ -607,6 +611,100 @@
 
   let sortMode = 'recent';
   let cardBookId = null;
+  // 书架点书行为：open=直接进入阅读；preview=先在顶部框里预览进度（再点一次同一本才进入）
+  let clickMode = 'open';
+  let previewBookId = null;
+  try {
+    const sm = localStorage.getItem('reader.libSort');
+    if (sm === 'name' || sm === 'read') sortMode = sm;
+    if (localStorage.getItem('reader.libClickMode') === 'preview') clickMode = 'preview';
+  } catch (e) { /* ignore */ }
+  function bToast(msg) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = msg; el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 2400);
+  }
+  function bookReadStamp(id) {
+    try {
+      const p = window.Bookmarks && Bookmarks.getProgress ? Bookmarks.getProgress(id) : null;
+      return p ? Number(p.actAt != null ? p.actAt : (p.updatedAt || 0)) : 0;
+    } catch (e) { return 0; }
+  }
+  function fmtAgo(ts) {
+    const d = Date.now() - ts;
+    if (d < 60000) return '刚刚';
+    if (d < 3600000) return Math.floor(d / 60000) + ' 分钟前';
+    if (d < 86400000) return Math.floor(d / 3600000) + ' 小时前';
+    if (d < 30 * 86400000) return Math.floor(d / 86400000) + ' 天前';
+    const t = new Date(ts);
+    return (t.getMonth() + 1) + '月' + t.getDate() + '日';
+  }
+  function bookProgressText(id, type) {
+    let p = null;
+    try { p = window.Bookmarks && Bookmarks.getProgress ? Bookmarks.getProgress(id) : null; } catch (e) { /* ignore */ }
+    if (!p) return '还没开始读';
+    let pos = '';
+    if (String(type || '').toUpperCase() === 'PDF' && p.page != null) pos = '第 ' + Number(p.page) + ' 页';
+    else if (p.chapter != null) pos = '第 ' + (Number(p.chapter) + 1) + ' 章';
+    const ts = bookReadStamp(id);
+    return (pos ? '读到 ' + pos : '已开始阅读') + (ts ? ' · ' + fmtAgo(ts) : '');
+  }
+  function selectBook(id) {
+    previewBookId = id;
+    mirrorContinue();
+    const sc = $('.lib-scroll');
+    if (sc && sc.scrollTo) sc.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function onBookCardClick(id) {
+    if (clickMode === 'preview' && previewBookId !== id) selectBook(id);
+    else openBookAndRead(id);
+  }
+  async function deleteBookAudio(id) {
+    const bk = legacyBooks().find(x => x.id === id);
+    const name = bk ? bk.name : '这本书';
+    const bytes = getAudioBytes(id);
+    const size = bytes > 0 ? '（' + fmtBytes(bytes) + '）' : '';
+    const onPhone = !!window.AndroidTTS;
+    if (!window.Prebuilt) return;
+    const msg = onPhone
+      ? '删除《' + name + '》已下载到手机的离线语音' + size + '？\n电脑上的预合成会保留，之后可重新下载。'
+      : '删除《' + name + '》在电脑上的全部离线语音（含所有音色）' + size + '？\n书本身会保留，之后可重新预合成。';
+    if (!window.confirm(msg)) return;
+    try {
+      let n = 0;
+      if (onPhone) { const r = await Prebuilt.removeLocal(id); n = (r && r.removed) || 0; }
+      else { const r = await Prebuilt.removeRemote(id); n = (r && Number(r.deleted)) || 0; }
+      try { if (typeof TTS !== 'undefined' && TTS.clearAudioCache) TTS.clearAudioCache(); } catch (e) { /* ignore */ }
+      try { if (id === currentBookId() && typeof TTS !== 'undefined' && TTS.refreshPrebuilt) await TTS.refreshPrebuilt(true); } catch (e) { /* ignore */ }
+      audioSizeByBook.delete(id);
+      applyAudioSizeDom();
+      refreshAudioSizes();
+      bToast(n ? '已删除《' + name + '》的离线语音' : '这本书没有离线语音');
+    } catch (e) {
+      bToast('删除失败：' + (e && e.message ? e.message : e));
+    }
+  }
+  const BOOKSHELF_CACHE_KEY = 'reader.bookshelfCache';
+  let lastRenderedLibSig = '';
+  let pendingOpenBookId = null;
+  function readBookshelfCache() {
+    try {
+      const raw = localStorage.getItem(BOOKSHELF_CACHE_KEY);
+      const arr = raw ? JSON.parse(raw) : null;
+      return Array.isArray(arr) ? arr.filter(b => b && b.id) : [];
+    } catch (e) { return []; }
+  }
+  function saveBookshelfCache(books) {
+    try {
+      const slim = books.map(b => ({ id: b.id, name: b.name, type: b.type, size: b.size, active: !!b.active }));
+      localStorage.setItem(BOOKSHELF_CACHE_KEY, JSON.stringify(slim));
+    } catch (e) { /* ignore */ }
+  }
+  function isLibraryLoaded() {
+    const list = $('#book-list');
+    return !!(list && list.children.length > 0);
+  }
   function legacyBooks() {
     return $$('#book-list .list-item').map(item => {
       const t = $('.item-title', item), sub = $('.item-sub', item);
@@ -623,13 +721,44 @@
   function mirrorLibrary() {
     const grid = $('#grid');
     if (!grid) return;
+    const loaded = isLibraryLoaded();
     let books = legacyBooks();
     const filtering = !!($('#lib-search') && $('#lib-search').value.trim());
+    if (!loaded) {
+      const cached = readBookshelfCache();
+      if (!cached.length) {
+        // IndexedDB 书架尚未读完：暂不提前显示「空书架欢迎页」，避免启动时闪现空态。
+        $('#lib-has').hidden = true;
+        $('#lib-empty').hidden = true;
+        return;
+      }
+      books = cached;
+    } else if (!filtering) {
+      saveBookshelfCache(books);
+    }
+    if (loaded && pendingOpenBookId) {
+      const pid = pendingOpenBookId;
+      pendingOpenBookId = null;
+      const pitem = legacyItemById(pid);
+      if (pitem && pid !== currentBookId()) press(pitem);
+    }
     const hasAny = books.length > 0 || filtering;
     $('#lib-has').hidden = !hasAny;
     $('#lib-empty').hidden = hasAny;
     if (sortMode === 'name') books = books.slice().sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    else if (sortMode === 'read') {
+      const idx = new Map(books.map((b, i) => [b.id, i]));
+      books = books.slice().sort((a, b) => (bookReadStamp(b.id) - bookReadStamp(a.id)) || (idx.get(a.id) - idx.get(b.id)));
+    }
     $('#lib-count').textContent = books.length ? String(books.length) : '';
+    const sig = sortMode + '|' + (books.length ? books.map(b => b.id + '\t' + b.name + '\t' + b.type + '\t' + b.size + '\t' + (b.active ? 1 : 0)).join('\n') : 'EMPTY');
+    if (books.length && sig === lastRenderedLibSig && grid.children.length === books.length) {
+      mirrorContinue(books);
+      applyAudioSizeDom();
+      refreshAudioSizes();
+      return;
+    }
+    lastRenderedLibSig = sig;
     grid.innerHTML = '';
     if (!books.length) {
       const hint = $('#book-list .hint');
@@ -654,7 +783,7 @@
       $('.book-name', card).title = b.name;
       $('.book-prog', card).textContent = b.active ? '正在读' : b.size;
       if (b.active) $('.book-prog', card).classList.add('new');
-      $('.book-open', card).addEventListener('click', () => openBookAndRead(b.id));
+      $('.book-open', card).addEventListener('click', () => onBookCardClick(b.id));
       $('.book-more', card).addEventListener('click', e => {
         e.stopPropagation();
         cardBookId = b.id;
@@ -668,19 +797,26 @@
       });
       grid.appendChild(card);
     });
-    mirrorContinue();
+    mirrorContinue(books);
     applyAudioSizeDom();
     refreshAudioSizes();
   }
-  function mirrorContinue() {
+  function mirrorContinue(fallbackBooks) {
     const box = $('#continue');
     if (!box) return;
-    const books = legacyBooks();
+    let books = Array.isArray(fallbackBooks) ? fallbackBooks : legacyBooks();
+    if (!books.length && !isLibraryLoaded()) books = readBookshelfCache();
     let last = null;
     try { last = localStorage.getItem('reader.lastBookId'); } catch (e) { /* ignore */ }
-    const cur = books.find(b => b.active) || books.find(b => b.id === last);
+    const cur0 = books.find(b => b.active) || books.find(b => b.id === last);
+    const sel = previewBookId ? books.find(b => b.id === previewBookId) : null;
+    if (previewBookId && !sel && books.length) previewBookId = null;
+    $$('#grid .book').forEach(c => c.classList.toggle('selected', !!sel && c.dataset.bookId === sel.id));
+    const cur = sel || cur0;
     box.hidden = !cur;
     if (!cur) return;
+    const eb = $('.eyebrow', box);
+    if (eb) eb.textContent = sel ? '已选中' : '继续阅读';
     box.dataset.bookId = cur.id;
     $('#cont-title').textContent = cur.name;
     applyCoverEl($('#cont-cover'), cur.id, cur.name);
@@ -688,7 +824,7 @@
     $('#cont-cover-t').textContent = cur.name;
     const isOpen = cur.id === currentBookId();
     const loc = ($('#location-label') && $('#location-label').textContent) || '';
-    $('#cont-sub').textContent = isOpen && /第/.test(loc) ? '读到 ' + loc : cur.type + (cur.size ? ' · ' + cur.size : '');
+    $('#cont-sub').textContent = isOpen && /第/.test(loc) ? '读到 ' + loc : [bookProgressText(cur.id, cur.type), cur.type + (cur.size ? ' · ' + cur.size : '')].filter(Boolean).join(' · ');
     const items = $$('#toc-list .list-item[data-ch]');
     const ai = items.findIndex(x => x.classList.contains('active'));
     const show = isOpen && items.length > 1 && ai >= 0;
@@ -697,7 +833,11 @@
   }
   function openBookAndRead(id) {
     if (!id) return;
-    if (id !== currentBookId()) press(legacyItemById(id));
+    if (id !== currentBookId()) {
+      const item = legacyItemById(id);
+      if (item) press(item);
+      else pendingOpenBookId = id;
+    }
     setView('reader');
   }
 
@@ -967,6 +1107,8 @@
       const item = legacyItemById(id);
       if (!item) return;
       if (a === 'open') openBookAndRead(id);
+      if (a === 'preview') selectBook(id);
+      if (a === 'del-audio') deleteBookAudio(id);
       if (a === 'cover') {
         const ci = $('#b-cover-input');
         if (ci) { ci.dataset.bookId = id; ci.value = ''; ci.click(); }
@@ -1015,11 +1157,28 @@
     on('#import-2', 'click', () => press($('#file-input')));
     on('#from-pc', 'click', () => { openPane('settings'); $('#slot-remote').hidden = false; });
     on('#lib-search', 'input', e => setValue($('#book-search'), e.target.value, 'input'));
+    $$('#lib-sort button').forEach(b => b.classList.toggle('active', b.dataset.v === sortMode));
     $$('#lib-sort button').forEach(b => b.addEventListener('click', () => {
       $$('#lib-sort button').forEach(x => x.classList.toggle('active', x === b));
       sortMode = b.dataset.v;
+      try { localStorage.setItem('reader.libSort', sortMode); } catch (e) { /* ignore */ }
       mirrorLibrary();
     }));
+    const modeBtn = $('#lib-click-mode');
+    const paintClickMode = () => {
+      if (!modeBtn) return;
+      modeBtn.textContent = clickMode === 'preview' ? '点书：先预览' : '点书：直接阅读';
+      modeBtn.title = clickMode === 'preview' ? '点书先在上方框里看进度，再点一次同一本才进入。点击切换为直接阅读' : '点书直接进入阅读。点击切换为先预览进度';
+      modeBtn.classList.toggle('on', clickMode === 'preview');
+    };
+    paintClickMode();
+    on('#lib-click-mode', 'click', () => {
+      clickMode = clickMode === 'preview' ? 'open' : 'preview';
+      if (clickMode === 'open') previewBookId = null;
+      try { localStorage.setItem('reader.libClickMode', clickMode); } catch (e) { /* ignore */ }
+      paintClickMode();
+      mirrorContinue();
+    });
     on('#cont-read', 'click', () => openBookAndRead($('#continue').dataset.bookId));
     on('#cont-listen', 'click', () => { openBookAndRead($('#continue').dataset.bookId); openPane('listen'); });
 
@@ -1072,6 +1231,26 @@
       if (window.readerSetRate) window.readerSetRate(100);
       setTimeout(mirrorStatus, 30);
     });
+    const miniSpeedBox = $('#mini-speed');
+    if (miniSpeedBox) {
+      miniSpeedBox.addEventListener('wheel', e => {
+        if (e.ctrlKey || !e.deltaY) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const dir = e.deltaY < 0 ? 1 : -1;
+        if (window.readerAdjustRate) window.readerAdjustRate(dir * 10);
+        else stepMiniRate(dir * 0.1);
+        mirrorStatus();
+        setTimeout(mirrorStatus, 30);
+        if (window.readerClearStrayFocus) window.readerClearStrayFocus();
+      }, { passive: false });
+      miniSpeedBox.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        if (window.readerSetRate) window.readerSetRate(100);
+        mirrorStatus();
+        setTimeout(mirrorStatus, 30);
+      });
+    }
     const keepMiniEl = $('#mini-keep-show');
     if (keepMiniEl) {
       try {
@@ -1104,6 +1283,7 @@
     on('#remote-row', 'click', () => { const r = $('#slot-remote'); r.hidden = !r.hidden; if (!r.hidden) press($('#side-tabs .tab[data-panel="sync"]')); });
     on('#open-muted', 'click', e => openBell(isPhone() ? null : e.currentTarget, true));
     on('#check-update', 'click', () => press($('#btn-app-update')));
+    on('#reload-page', 'click', () => window.location.reload());
     on('#restart', 'click', () => press($('#btn-restart-app')));
 
     // look popover

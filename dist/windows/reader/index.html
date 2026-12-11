@@ -187,6 +187,7 @@
         <div class="group">
           <div class="row"><span class="row-main"><span class="row-title">本地阅读器</span><span class="row-sub" id="b-version">书和语音都只存在你的设备上</span></span></div>
           <button class="row only-phone" id="check-update"><span class="row-main"><span class="row-title">检查更新</span><span class="row-sub">同时检测 GitHub 和电脑上的新版本</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
+          <button class="row" id="reload-page"><span class="row-main"><span class="row-title">刷新页面</span><span class="row-sub">仅重新加载界面，不重启应用与语音服务</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
           <button class="row" id="restart"><span class="row-main"><span class="row-title">重启应用</span><span class="row-sub">书架、进度和设置都会保留</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
         </div>
       </div>
@@ -219,7 +220,7 @@
             </div>
           </div>
           <div class="lib-head"><h2>全部书籍 <span class="count" id="lib-count"></span></h2>
-            <div class="seg sm" id="lib-sort"><button class="active" data-v="recent">默认顺序</button><button data-v="name">书名</button></div></div>
+            <div class="lib-tools"><button class="lib-mode-btn" id="lib-click-mode" type="button"></button><div class="seg sm" id="lib-sort"><button class="active" data-v="recent">导入顺序</button><button data-v="name">书名</button><button data-v="read">最近阅读</button></div></div></div>
           <div class="grid book-grid" id="grid"></div>
           <p class="note lib-foot">支持 TXT / EPUB / PDF / MOBI / AZW3。书籍保存在本机，离线可读。</p>
         </div>
@@ -288,9 +289,9 @@
             <button class="icon-btn sm" id="mini-prev" title="上一句"><svg class="g"><use href="#g-prev"/></svg></button>
             <button class="icon-btn sm" id="mini-next" title="下一句"><svg class="g"><use href="#g-next"/></svg></button>
           </div>
-          <div class="mini-speed">
+          <div class="mini-speed" id="mini-speed" title="在此框内滚动滚轮调节倍速（每次 ±0.1×），右键恢复 1.0×">
             <button class="mini-rate-btn" id="mini-rate-dn" title="减速 -0.1×">−</button>
-            <button class="mini-rate-val" id="mini-rate-val" title="点击恢复 1.0×">1.0×</button>
+            <button class="mini-rate-val" id="mini-rate-val" title="点击恢复 1.0×（支持滚轮调速）">1.0×</button>
             <button class="mini-rate-btn" id="mini-rate-up" title="加速 +0.1×">+</button>
           </div>
         </div>
@@ -345,11 +346,13 @@
   <div class="pop menu" id="pop-card" hidden>
     <div class="card-audio-info" id="pop-card-audio" hidden></div>
     <button data-a="open"><svg class="g"><use href="#g-book-open"/></svg>打开</button>
+    <button data-a="preview"><svg class="g"><use href="#g-sparkle"/></svg>查看进度</button>
     <button data-a="cover"><svg class="g"><use href="#g-sparkle"/></svg>更换封面</button>
     <button data-a="save-cover"><svg class="g"><use href="#g-download"/></svg>保存封面</button>
     <button data-a="detect"><svg class="g"><use href="#g-sparkle"/></svg>自动识别书名</button>
     <button data-a="rename"><svg class="g"><use href="#g-type"/></svg>改名</button>
     <hr>
+    <button data-a="del-audio" class="danger"><svg class="g"><use href="#g-x"/></svg>删除离线语音</button>
     <button data-a="del" class="danger"><svg class="g"><use href="#g-x"/></svg>从书架删除</button>
   </div>
   <input type="file" id="b-cover-input" accept="image/*" hidden>

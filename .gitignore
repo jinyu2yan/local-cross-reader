@@ -105,6 +105,10 @@ _打开电脑版.bat
 GITHUB_PUBLISH_INFO.md
 android/一键安装到手机*.bat
 reader/.tmp-*
+dist/windows/reader/.tmp-*
+# 无头测试临时目录（任何位置），一律不进 git
+.tmp-*/
+**/.tmp-*/
 .workbuddy/
 
 # ===== 分发必需的二进制（放在最后，覆盖上面的 *.exe / *.dll 排除）=====

@@ -615,6 +615,15 @@ body[data-reader-mode="scroll"] #content.epub-content {
   padding-top: 0;
   padding-bottom: 0;
 }
+/* 滚动模式下 epub.js 会按含 padding 的 clientWidth 给 .epub-view / iframe 写死像素宽度，
+   调大 --reader-margin 时右侧文字会被外层直接切掉一刀；强制跟净内容区 100% 同步自然折行。 */
+body[data-reader-mode="scroll"] #content.epub-content .epub-container,
+body[data-reader-mode="scroll"] #content.epub-content .epub-view,
+body[data-reader-mode="scroll"] #content.epub-content .epub-view > iframe {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
 /* 末尾抬升（大框）：TXT/MOBI 的正文是 absolute inset:0，给 #viewport 加 padding 撑不开滚动
    高度，必须在正文尾部用伪元素真正撑高，最后几句才能继续顶到起读位置。高度由 readerFollowLift
    按 --lift-h 写入；EPUB 走 .epub-container 的 padding-bottom，不给正文加（iframe 高度不变）。 */

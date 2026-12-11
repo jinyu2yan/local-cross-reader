@@ -28,7 +28,7 @@ body[data-theme] {
 
 /* The page fills the stage; app.js decides single/double page and scaling, as before. */
 #paper {
-  position: absolute; top: 8px; bottom: 8px; left: 56px; right: 56px; width: auto; transform: none;
+  position: absolute; top: 8px; bottom: 8px; left: 8px; right: 8px; width: auto; transform: none;
   display: flex; flex-direction: column; overflow: hidden;
   --bg: var(--paper); /* page masks and the reading background use the paper colour */
   background: var(--paper);
@@ -36,9 +36,9 @@ body[data-theme] {
 #paper #viewport { flex: 1; min-height: 0; background: var(--paper); }
 #paper .page-mask { background: var(--paper); }
 #paper #content { color: var(--text-read); }
-.edge { opacity: .55; }
-.stage:hover .edge { opacity: 1; }
-.edge-l { left: 8px; } .edge-r { right: 8px; }
+.edge { opacity: 0; }
+.stage:hover .edge { opacity: .85; }
+.edge-l { left: 14px; } .edge-r { right: 14px; }
 body[data-reader-mode="scroll"] .edge { display: none; }
 .prog input[type="range"]:disabled { opacity: .4; }
 .rail-btn:disabled .g { opacity: .5; }
@@ -178,6 +178,9 @@ button:focus:not(:focus-visible), summary:focus:not(:focus-visible), a:focus:not
   #v-library .search-pill { display: flex; order: 5; width: 100%; }
   #pop-bell #info-center, #pop-bell #info-center.hidden { max-height: 60dvh; }
   .b-list .item-action { height: 34px; }
+  /* 手机三列小卡片：格式标签挪到右上角，离线语音占体积条放底部整行，避免两者挤在一起 */
+  .cover-type { top: 6px; right: 6px; bottom: auto; font-size: 9px; padding: 1px 5px; }
+  .cover-audio { left: 5px; right: 5px; bottom: 5px; max-width: none; text-align: center; font-size: 10px; padding: 2px 4px; }
   /* phones: the original sentence-tap / swipe handling stays on the page (no overlay) */
   body.chrome-on #v-reader .stage { z-index: 0; }
 }
@@ -193,6 +196,7 @@ button:focus:not(:focus-visible), summary:focus:not(:focus-visible), a:focus:not
 /* real book cover image & offline audio size badge */
 .cover.has-cover { background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }
 .cover.has-cover .cover-t { display: none; }
+.cover-type { top: 8px; right: 8px; bottom: auto; }
 .cover-audio { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 2px 6px; border-radius: 6px;
   background: rgba(0, 0, 0, .62); color: #fff; font-size: 10.5px; line-height: 1.35; font-weight: 500;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; backdrop-filter: blur(4px); pointer-events: none; }
@@ -201,7 +205,11 @@ button:focus:not(:focus-visible), summary:focus:not(:focus-visible), a:focus:not
 .pb-size-summary { padding: 8px 10px; margin-bottom: 10px; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 500; }
 
 /* expandable floating mini player */
-#mini.mini { flex-direction: column; align-items: stretch; gap: 0; padding: 7px 8px 7px 7px; border-radius: 26px; }
+#mini.mini { flex-direction: column; align-items: stretch; gap: 0; padding: 7px 8px 7px 7px; border-radius: 26px;
+  right: 26px; z-index: 25; }
+@media (max-width: 760px), (max-height: 520px) {
+  #mini.mini { left: 12px; right: 12px; }
+}
 #mini.mini.expanded { border-radius: 18px; }
 .mini-main { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
 .mini-toggle svg { transition: transform .18s ease; }
@@ -210,10 +218,33 @@ button:focus:not(:focus-visible), summary:focus:not(:focus-visible), a:focus:not
   margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .mini-extra[hidden] { display: none !important; }
 .mini-nav { display: flex; align-items: center; gap: 4px; }
-.mini-speed { display: flex; align-items: center; gap: 4px; background: var(--surface-2); padding: 2px 4px; border-radius: 999px; }
+.mini-speed { display: flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--surface-2); padding: 6px 12px; border-radius: 12px;
+  border: 1px solid var(--line); min-height: 38px; transition: border-color .15s ease, box-shadow .15s ease; }
+.mini-speed:hover { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent); }
 .mini-rate-btn { width: 26px; height: 26px; border-radius: 50%; border: 0; background: transparent; color: var(--text);
   font-size: 15px; font-weight: 700; cursor: pointer; display: grid; place-items: center; }
 .mini-rate-btn:hover { background: var(--surface-3); }
 .mini-rate-val { min-width: 44px; height: 26px; padding: 0 6px; border-radius: 999px; border: 0; background: transparent;
   color: var(--accent); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; }
 .mini-rate-val:hover { background: var(--surface-3); }
+
+/* phone: floating mini player touch targets + gesture-bar safe area */
+@media (max-width: 760px), (max-height: 520px) {
+  #mini.mini { left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+  body.chrome-on #mini.mini { bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
+  .mini-rate-btn { width: 34px; height: 34px; font-size: 17px; }
+  .mini-rate-val { height: 34px; min-width: 52px; font-size: 13.5px; }
+  .mini-speed { padding: 4px 8px; gap: 4px; }
+}
+
+/* bookshelf: click-mode toggle, selected card */
+.lib-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lib-mode-btn { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2);
+  color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.lib-mode-btn:hover { color: var(--text); }
+.lib-mode-btn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.book.selected .cover { outline: 2px dashed var(--accent); outline-offset: 3px; }
+/* 固定预览/继续阅读框高度：无论书名 1 行还是 2 行、有无进度条，切换预览时不顶动下方书架 */
+.cont-title { line-height: 1.3; min-height: 2.6em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#cont-bar-wrap[hidden] { display: block !important; visibility: hidden; }
