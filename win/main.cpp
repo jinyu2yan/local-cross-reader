@@ -1,6 +1,12 @@
+
+#include <filesystem>
+#include <fstream>
+#pragma comment(lib, "bcrypt.lib")
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <shellapi.h>
 #include <wrl.h>
 #include <wrl/client.h>
@@ -17,12 +23,15 @@
 #include <vector>
 #include <algorithm>
 #include <thread>
+#include <atomic>
 
 using Microsoft::WRL::Callback;
 
 static const UINT WM_TTS_DONE = WM_APP + 1;
 static const UINT WM_TTS_VOICES = WM_APP + 2;
 static const UINT WM_MODEL_READY = WM_APP + 3;
+static const UINT WM_RUNTIME = WM_APP + 5;
+static std::atomic<int> runtimePercent{-1};
 static const UINT WM_FIT_APPLY = WM_APP + 4;
 
 static HWND g_hwnd = nullptr;
@@ -306,32 +315,18 @@ std::wstring ExeDir() {
     return slash == std::wstring::npos ? dir : dir.substr(0, slash);
 }
 
-std::wstring FindPythonw() {
-    // 让别人电脑零依赖：首选项目自带的便携 Python（含 sherpa-onnx 等全部依赖）。
-    // 便携 Python 位于真正的项目根 runtime_portable\Python，exe 在 dist\windows 下，
-    // 因此从 exe 目录逐级向上找，而不是只看 FindProjectRoot() 那一层。
-    std::wstring p = FindUpward(ExeDir(), L"runtime_portable\\Python\\pythonw.exe");
-    if (!p.empty()) return p;
-    p = FindUpward(ExeDir(), L"runtime\\pythonw.exe");
-    if (!p.empty()) return p;
-    // 回退：已装 sherpa-onnx 的 WorkBuddy Python，再回退 PATH 上的系统 Python。
-    wchar_t profile[MAX_PATH] = {};
-    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        std::wstring dir(profile);
-        const wchar_t* candidates[] = {
-            L"\\.workbuddy\\binaries\\python\\versions\\3.13.12\\pythonw.exe",
-            L"\\.workbuddy\\binaries\\python\\envs\\default\\Scripts\\pythonw.exe"
-        };
-        for (const wchar_t* c : candidates) {
-            std::wstring p = dir + c;
-            if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return p;
-        }
-    }
-    wchar_t found[MAX_PATH] = {};
-    if (SearchPathW(nullptr, L"pythonw.exe", nullptr, MAX_PATH, found, nullptr) > 0) return found;
-    return L"";
+std::wstring BundleRoot() {
+    return ExeDir() + L"\\..\\..";
 }
+
+std::wstring FindPythonw() {
+    const auto exe = BundleRoot() + L"\\runtime_portable\\Python\\pythonw.exe";
+    return GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES ? L"" : exe;
+}
+
+void EnsureTtsServer(const std::wstring& root);
+
+#include "Components.h"
 
 // exe 自身拉起本地 AI 语音服务：即使用户直接双击 exe（不经过 bat）也能用自然语音。
 void EnsureTtsServer(const std::wstring& root) {
@@ -360,6 +355,11 @@ void EnsureTtsServer(const std::wstring& root) {
 // 模型下载器：exe 直接双击时也能按需拉起本地 9897 服务（pythonw 无窗口），
 // 之后在后台轮询端口，就绪后通知页面把下载管理器嵌进阅读器。
 void EnsureModelManager() {
+    if (FindPythonw().empty()) {
+        PostToPage("{\"type\":\"runtime-needed\",\"percent\":" + std::to_string(runtimePercent.load()) + "}");
+        return;
+    }
+
     if (IsPortListening(9897)) {
         PostToPage("{\"type\":\"model-manager-ready\"}");
         return;
@@ -560,6 +560,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     }
+
+    case WM_RUNTIME:
+        if (wParam == 101) EnsureModelManager();
+        else if (wParam > 101) PostToPage("{\"type\":\"runtime-error\",\"code\":" + std::to_string(wParam - 101) + "}");
+        else PostToPage("{\"type\":\"runtime-needed\",\"percent\":" + std::to_string(wParam) + "}");
+        return 0;
 
     case WM_MODEL_READY:
         if (wParam) {
@@ -861,6 +867,12 @@ void HandleWebMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         FitWindow(g_hwnd);
     } else if (type == "restart-app") {
         RestartApplication();
+    } else if (type == "install-runtime") {
+        LPWSTR source = nullptr;
+        const bool trusted = SUCCEEDED(args->get_Source(&source)) && source &&
+            std::wstring(source).rfind(L"http://127.0.0.1:8765/", 0) == 0;
+        CoTaskMemFree(source);
+        if (trusted) InstallRuntime();
     } else if (type == "open-model-manager") {
         EnsureModelManager();
     } else if (type == "open-manager") {
@@ -960,6 +972,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     bool serverOnly = false;
     int serverPort = 8765;
     for (int i = 1; i < argc; ++i) {
+        if (wcscmp(argv[i], L"--install-runtime") == 0) return components::install(nullptr);
         if (wcscmp(argv[i], L"--server") == 0) serverOnly = true;
         if (wcscmp(argv[i], L"--port") == 0 && i + 1 < argc) {
             serverPort = wcstol(argv[++i], nullptr, 10);

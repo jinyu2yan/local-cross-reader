@@ -420,12 +420,31 @@
   }
   function handleModelManagerMessage(data) {
     if (!data || !data.type) return false;
+    const offer = $('#runtime-offer');
+    if (data.type === 'runtime-needed' || data.type === 'runtime-error') {
+      const error = data.type === 'runtime-error';
+      const running = !error && data.percent >= 0;
+      offer.hidden = false;
+      $('#mm-hint').hidden = $('#mm-frame').hidden = true;
+      const btn = $('#runtime-start'), meter = $('#runtime-progress');
+      btn.disabled = running;
+      meter.hidden = !running;
+      meter.value = running ? data.percent : 0;
+      btn.textContent = running ? (data.percent === 100 ? '正在校验并安装…' : '正在下载 · ' + data.percent + '%') : (error ? '重新安装' : '下载并安装 · 38.3 MB');
+      const errors = ['','无法从 GitHub 下载，重试可续传。','文件校验失败，请移走不完整的压缩包并重新下载。','解压或检查失败，请确认磁盘空间、目录权限或尝试手动安装。','发现不完整的 runtime_portable 文件夹。为保留原文件，请换新目录安装。'];
+      $('#runtime-note').textContent = error ? errors[data.code] : running ? '可以关闭此面板，安装时请保持阅读器运行。' : '';
+      return true;
+    }
+    if (data.type === 'model-manager-ready' || data.type === 'model-manager-error') {
+      offer.hidden = true;
+      $('#mm-hint').hidden = $('#mm-frame').hidden = false;
+    }
     if (data.type === 'model-manager-ready') {
       const frame = $('#mm-frame');
       const hint = $('#mm-hint');
       const status = $('#model-manager-status');
       if (frame) frame.src = 'http://127.0.0.1:9897/?t=' + Date.now();
-      if (hint) { hint.textContent = '在这里下载模型、检查是否装好；可暂停/继续/取消任务。'; hint.classList.remove('error'); }
+      if (hint) { hint.textContent = '通用组件已安装。只用手机同步可直接关闭。下载音色后，重开阅读器即可选择。'; hint.classList.remove('error'); }
       if (status) status.textContent = '运行中';
       return true;
     }
@@ -3835,7 +3854,14 @@
           updateLocation();
           renderToc();
         }
-        if (key === 'ttsEngine') refreshVoices();
+        if (key === 'ttsEngine') {
+          refreshVoices();
+          if (el.value === 'local-ai' && window.chrome && window.chrome.webview) {
+            fetch('http://127.0.0.1:8766/health').then(r => r.json()).then(d => {
+              if (d.voiceAvailable === false && el.value === 'local-ai') $('#btn-model-manager').click();
+            }).catch(() => { if (el.value === 'local-ai') $('#btn-model-manager').click(); });
+          }
+        }
         if (key === 'ttsVoice') {
           // 每种音色记住自己的朗读语速：切回来就恢复上次设过的值。
           const remembered = Settings.getVoiceRate(el.value);
@@ -6708,6 +6734,11 @@
         if (window.chrome && window.chrome.webview) {
           window.chrome.webview.postMessage({ type: 'open-model-manager' });
         }
+      };
+      $('#components-open').onclick = () => mmBtn.click();
+      $('#runtime-start').onclick = () => {
+        handleModelManagerMessage({ type: 'runtime-needed', percent: 0 });
+        window.chrome.webview.postMessage({ type: 'install-runtime' });
       };
       const mmClose = $('#mm-close');
       if (mmClose) mmClose.onclick = hideModelManager;

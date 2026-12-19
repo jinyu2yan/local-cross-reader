@@ -1,6 +1,0 @@
-python313.zip
-.
-Lib\site-packages
-
-# 启用 site-packages 与动态路径
-import site

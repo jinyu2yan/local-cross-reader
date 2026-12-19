@@ -121,3 +121,8 @@ dist/windows/reader/.tmp-*
 !runtime_portable/Python/*.pyd
 !runtime_portable/Python/Lib/site-packages/**/*.pyd
 !runtime_portable/Python/Lib/site-packages/**/*.dll
+
+runtime_portable/
+LocalReader-runtime*.zip*
+.runtime-*/
+模型下载/*.7z

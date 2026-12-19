@@ -714,3 +714,21 @@ body[data-theme="dark"] #offline-hub #slot-prebuilt select {
 #book-drop-hint strong { font-size: 18px; }
 #book-drop-hint span { color: var(--muted); }
 #book-drop-hint .g { width: 32px; height: 32px; color: var(--accent); }
+
+/* Windows 轻量版，组件安装前不依赖本机服务 */
+#model-manager-overlay { z-index: 20000; padding: clamp(8px, 3vw, 28px); }
+#model-manager-overlay [hidden] { display: none !important; }
+.mm-card:has(#runtime-offer:not([hidden])) { max-width: 520px; height: auto; max-height: 100%; }
+#runtime-offer { padding: clamp(16px, 4vw, 30px); overflow: auto; text-align: center; }
+#runtime-offer .setup-icon { display: inline-grid; place-items: center; width: 48px; height: 48px; color: var(--accent); background: var(--accent-soft); border-radius: 16px; }
+.setup-icon .g { width: 24px; height: 24px; }
+#runtime-offer h2 { margin: 12px 0 6px; font: 650 22px/1.35 var(--ui); }
+#runtime-offer p, #runtime-offer small { display: block; margin: 4px 0; color: var(--muted); font: 13px/1.65 var(--ui); overflow-wrap: anywhere; }
+#runtime-offer .setup-steps { text-align: left; margin: 20px 0; background: var(--surface-2); border-radius: 14px; padding: 4px 16px; }
+.setup-steps > div { display:flex; gap:12px; padding: 14px 0 9px; font-size: 15px; }
+.setup-steps > div + div { border-top: 1px solid var(--line); }
+.setup-steps b { flex: none; text-align:center; font-size: 13px; line-height: 22px; width: 22px; height:22px; border-radius:50%; background:var(--accent-soft); color:var(--accent-2); }
+#runtime-start { margin: 8px 0 14px; width:100%; min-height:44px; }
+#runtime-progress { width:100%; accent-color:var(--accent); }
+#runtime-offer summary { color:var(--muted); cursor:pointer; font-size:13px; }
+#runtime-offer #runtime-note:not(:empty) { color:var(--accent-2); }

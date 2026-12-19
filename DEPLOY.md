@@ -1,10 +1,10 @@
 # 已有模型与常见问题
 
-普通用户请先看 [安装与音色下载](README.md)。Windows 压缩包和 GitHub 源码目录均从根目录的「启动阅读器.bat」启动。不要把运行环境与阅读器分开。
+普通用户请先看 [安装与音色下载](README.md)。Windows 压缩包和 GitHub 源码目录均从根目录的「启动阅读器.bat」启动。轻量版请先在「设置 → 下载语音与同步组件」安装通用组件。
 
 ## GPT-SoVITS 官方直链
 
-如果内置下载不稳定，可以在浏览器里下载，文件保留原名，放到根目录的「模型下载」文件夹，打开下载管理器，点击对应任务的「开始」。下载器会校验本地文件，再自动装配。两个 7z 文件二选一，安装完底座后再选大肥鱼。
+如果内置下载不稳定，可以在浏览器里下载，文件保留原名，放到根目录的「模型下载」文件夹，打开下载管理器，点击对应任务的「校验并安装」。下载器会校验本地文件，再自动装配。两个 7z 文件二选一，安装完底座后再选大肥鱼。
 
 - [GPT-SoVITS v5 · 标准版（含普通话解说男声）](https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/GPT-SoVITS-v5-20261005.7z) — <code>GPT-SoVITS-v5-20261005.7z</code>
 - [GPT-SoVITS v5 · RTX 50 系专用（含普通话解说男声）](https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/GPT-SoVITS-v5-20261005nvidia50x0.7z) — <code>GPT-SoVITS-v5-20261005nvidia50x0.7z</code>

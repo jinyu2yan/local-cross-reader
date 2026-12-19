@@ -388,11 +388,20 @@ input:focus{border-color:#2563eb}
 .chk .m.miss{background:#4a2020;color:#ff8a8a}
 .chk .nm{color:#dfe4ec}.chk .dt{color:#9aa4b2;font-size:12px}
 .chk .concl{margin-top:10px;padding:10px 12px;border-radius:8px;background:#233043;color:#bcd6ff;font-size:13px}
+body{padding:20px;background:#14161c;color:#eceef2}.box{border:0;background:transparent;padding:0;margin:0}
+h1{font-size:22px;letter-spacing:.02em;margin-bottom:8px}.sub{line-height:1.65;max-width:680px;color:#b3b8c4}
+.card{background:#1c2028;border-color:#313541;border-radius:15px}
+.card.idle{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:19px 20px}
+.card.idle .btns{margin:0;flex-shrink:0}.idle b{font-size:16px;font-weight:600}
+button.primary{background:#9293ff;border:0;color:#151531;font-weight:600;padding:10px 16px;border-radius:10px}
+button.primary:hover{background:#afb0ff}#btn-check{background:#292a42;color:#b8b9ff}
+.note{color:#adb3c3;font-size:13px;margin-top:5px;max-width:620px}
+@media(max-width:600px){.card.idle{align-items:flex-start;flex-direction:column;gap:12px;padding:14px}.grid{grid-template-columns:1fr 1fr}body{padding:12px}}
 </style></head><body>
 <div class="wrap">
 <div class="box">
-<h1>模型下载管理器</h1>
-<div class="sub">普通话 174 音色与 GPT 独立可选。GPT 底座二选一，完成后可加装大肥鱼。已有压缩包放入「模型下载」后点开始。</div>
+<h1>选择要安装的声音</h1>
+<div class="sub">没有独立显卡，选第一项即可。想用 GPT，按显卡型号选一份底座，装好后可再选大肥鱼。</div>
 <div class="btns"><button class="primary" id="btn-check">一键体检（看还差什么）</button><span id="chk-tip" class="sub" style="margin:0"></span></div>
 <div id="check" class="chk"></div>
 <div id="list"></div>
@@ -411,6 +420,7 @@ function card(d){
   if(d.state==='paused')btns='<button class="primary" data-act="resume">继续</button><button data-act="cancel">取消</button>';
   if(d.state==='done')btns='<button data-act="open">打开所在目录</button>';
   const note=d.note?'<div class="note">'+esc(d.note)+'</div>':'';
+  if (d.state==='idle') return '<div class="card idle" data-id="'+esc(d.id)+'"><div><b>'+esc(d.name)+'</b>'+note+'</div><div class="btns"><button class="primary" data-act="start">'+(d.downloaded?'校验并安装':'下载 · '+esc(d.sizeText))+'</button></div></div>';
   const err=d.error?'<div class="note" style="color:#ff9a9a">'+esc(d.error)+'</div>':'';
   const ex=d.extract&&d.extract.state!=='idle'?('<div class="extract">解压：'+esc(d.extract.text)+'</div>'):'';
   return '<div class="card" data-id="'+esc(d.id)+'">'+

@@ -149,6 +149,9 @@
     <section class="pane" data-pane="settings">
       <header class="pane-head"><h2>设置</h2><button class="icon-btn pane-close" title="关闭"><svg class="g"><use href="#g-x"/></svg></button></header>
       <div class="pane-body">
+        <div class="group b-win-only" hidden>
+          <button class="row" id="components-open"><svg class="g" style="color:var(--accent)"><use href="#i-download"/></svg><span class="row-main"><span class="row-title">下载语音与同步组件</span><span class="row-sub">安装 AI 朗读、手机同步，管理音色</span></span><svg class="g chev"><use href="#g-right"/></svg></button>
+        </div>
         <h3 class="sec">阅读</h3>
         <div class="group">
           <label class="row"><span class="row-main"><span class="row-title">繁体显示为简体</span><span class="row-sub">重新打开书后生效</span></span><input type="checkbox" class="switch" id="b-simplified"></label>
@@ -162,7 +165,7 @@
         <div class="sync-card">
           <div class="sync-devs"><span class="dev"><svg class="g"><use href="#g-laptop"/></svg>电脑</span><span class="sync-line" id="b-sync-line"><i></i></span><span class="dev"><svg class="g"><use href="#g-phone"/></svg>手机</span></div>
           <div class="sync-state"><span class="dot" id="b-sync-dot"></span><b id="b-sync-text">未连接</b></div>
-          <p class="note tight">连同一个 Wi-Fi 就会自动连上。进度、书签和排版会自动双向同步，谁最后真正读过就以谁为准。</p>
+          <p class="note tight">电脑先装语音与同步组件，再连接同一 Wi-Fi。进度、书签和排版会自动双向同步，谁最后真正读过就以谁为准。</p>
         </div>
         <div class="group">
           <label class="row"><span class="row-main"><span class="row-title">自动同步进度和书签</span></span><input type="checkbox" class="switch" id="b-auto-sync"></label>
@@ -898,12 +901,25 @@
   <div id="model-manager-overlay" class="mm-overlay hidden">
     <div class="mm-card">
       <div class="mm-head">
-        <span><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>语音模型下载器</span>
+        <span><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>组件与音色下载</span>
         <div class="mm-head-actions">
           <button class="mm-close" id="mm-close" title="关闭">×</button>
         </div>
       </div>
       <div class="mm-hint" id="mm-hint">正在启动模型下载服务…</div>
+      <section id="runtime-offer" hidden>
+        <span class="setup-icon"><svg class="g"><use href="#i-download"/></svg></span>
+        <h2>语音与手机同步</h2>
+        <p>只看书或使用 Windows 系统朗读，可以直接关闭。</p>
+        <div class="setup-steps">
+          <div><b>1</b><span><strong>安装通用组件</strong><small>开启手机同步、离线语音管理和模型下载器。</small></span></div>
+          <div><b>2</b><span><strong>按需选择声音</strong><small>普通话 174 音色约 147 MB。GPT 约 11 GB，需 NVIDIA 显卡。只同步书籍可跳过。</small></span></div>
+        </div>
+        <progress id="runtime-progress" max="100" hidden></progress>
+        <p id="runtime-note" role="status"></p>
+        <button id="runtime-start" class="btn btn-primary lg">下载并安装 · 38.3 MB</button>
+        <details><summary>下载不顺利？手动安装</summary><p>从 GitHub 正式版下载 LocalReader-runtime-x64-3.240.zip。保持文件名不变，放在「启动阅读器.bat」旁，再点上面的安装按钮。也可以将压缩包中的 runtime_portable 文件夹解压到这里，重新打开阅读器。</p></details>
+      </section>
       <iframe id="mm-frame" class="mm-frame" src="about:blank" title="语音模型下载器"></iframe>
     </div>
   </div>
