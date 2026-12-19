@@ -187,7 +187,7 @@ function handleApi(req, res, url) {
       try { rawName = decodeURIComponent(rawName); } catch (e) { /* 保留原值 */ }
       const name = safeFileName(rawName);
       const type = String(req.headers['x-file-type'] || path.extname(name).slice(1)).toLowerCase();
-      const ext = ['.txt', '.epub', '.pdf'].includes('.' + type) ? '.' + type : '.txt';
+      const ext = ['.txt', '.epub', '.pdf', '.mobi', '.azw3', '.md', '.html', '.htm', '.docx'].includes('.' + type) ? '.' + type : '.txt';
       const target = path.join(BOOKS_DIR, id + ext);
       fs.writeFileSync(target, body);
       const state = readState();

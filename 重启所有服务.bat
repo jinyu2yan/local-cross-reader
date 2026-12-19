@@ -34,7 +34,7 @@ echo.
 echo [1/3] 关闭阅读器主程序...
 taskkill /IM LocalReader.exe >nul 2>&1
 if not errorlevel 1 (
-  timeout /t 2 /nobreak >nul
+  powershell -NoProfile -Command "Wait-Process -Name LocalReader -Timeout 2 -ErrorAction SilentlyContinue"
   taskkill /IM LocalReader.exe /F >nul 2>&1
 )
 echo       完成。
@@ -52,7 +52,6 @@ goto :eof
 echo.
 echo ============ 重启所有服务 ============
 call :STOPALL
-timeout /t 2 /nobreak >nul
 goto STARTALL
 
 :STARTALL

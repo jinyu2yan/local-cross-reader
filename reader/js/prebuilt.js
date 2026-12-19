@@ -68,7 +68,7 @@ window.Prebuilt = (function () {
     }
     const all = await loadDesktopManifests();
     if (!all) return [];
-    const mine = all.filter(x => String(x.manifest.bookId || '') === String(bookId || ''));
+    const mine = bookId ? all.filter(x => String(x.manifest.bookId || '') === String(bookId)) : all;
     return mine.map(x => {
       const m = x.manifest;
       const entries = m.entries || {};
@@ -88,12 +88,14 @@ window.Prebuilt = (function () {
   // C++ 只做文件传输（不解析 JSON），这里解析后按 bookId/voice 提供等价视图。
   // 旧版 exe 没有 /api/prebuilt/manifests 路由（返回 404）时自动回退 8766：
   // 用户不重启 exe 也能立刻看到下划线；新版 exe 则完全脱离 8766。
+  let desktopRevision = 0;
   let desktopManifests = null, desktopAt = 0, desktopInflight = null, desktopRouteOk = true;
   async function loadDesktopManifests() {
     if (!isDesktopShell()) return null;
     const now = Date.now();
     if (desktopManifests && now - desktopAt < 2000) return desktopManifests;
     if (desktopInflight) return desktopInflight;
+    const revision = desktopRevision;
     desktopInflight = (async () => {
       try {
         if (desktopRouteOk) {
@@ -107,6 +109,7 @@ window.Prebuilt = (function () {
                 if (m && m.entries) out.push({ path: item.path, manifest: m });
               } catch (e) { /* 跳过坏清单 */ }
             });
+            if (revision !== desktopRevision) return null;
             desktopManifests = out;
             desktopAt = Date.now();
             return out;
@@ -132,11 +135,12 @@ window.Prebuilt = (function () {
           return null;
         }));
         const valid = out.filter(Boolean);
+        if (revision !== desktopRevision) return null;
         desktopManifests = valid;
         desktopAt = Date.now();
         return valid;
       } catch (e) { return desktopManifests; }
-      finally { desktopInflight = null; }
+      finally { if (revision === desktopRevision) desktopInflight = null; }
     })();
     return desktopInflight;
   }
@@ -161,7 +165,7 @@ window.Prebuilt = (function () {
     const key = String(text == null ? '' : text);
     const hit = normMatchCache.get(key);
     if (hit !== undefined) return hit;
-    let s = norm(key).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+    let s = norm(key).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().replace(/…{2,}/g, '…');
     if (window.ZhConvert && window.ZhConvert.toSimplified) {
       try { s = window.ZhConvert.toSimplified(s); } catch (e) { /* ignore */ }
     }
@@ -174,14 +178,25 @@ window.Prebuilt = (function () {
   // 文本→hash 映射：manifest 里每条记录自带原文，前端无需自己算 hash
   let textMap = null;
   let textEntries = [];
+  let entriesByFirstChar = null;
   let textMapOwner = '';
   let indexedManifest = null;
   let indexedManifestRef = null, indexedVoiceRef = '';
+  function compactMatch(s) {
+    return String(s || '').replace(/\s+/g, '');
+  }
   function addAlias(key, hash) {
     const k = normMatch(key);
     if (!k || textMap[k]) return;
     textMap[k] = hash;
-    textEntries.push({ text: k, hash: hash });
+    const compact = compactMatch(k);
+    textEntries.push({ text: k, compact: compact, hash: hash });
+    if (entriesByFirstChar && compact.length >= 2) {
+      const ch = compact[0];
+      let bucket = entriesByFirstChar.get(ch);
+      if (!bucket) { bucket = []; entriesByFirstChar.set(ch, bucket); }
+      bucket.push({ compact: compact, hash: hash });
+    }
   }
   function buildIndex(manifest, bookId, voice) {
     const owner = (bookId || '') + '|' + (voice || '');
@@ -193,6 +208,8 @@ window.Prebuilt = (function () {
     indexedManifest = manifest || null;
     textMap = Object.create(null);
     textEntries = [];
+    entriesByFirstChar = new Map();
+    hashesResultCache.clear();
     textMapOwner = owner;
     const entries = (manifest && manifest.entries) || {};
     Object.keys(entries).forEach(h => {
@@ -225,7 +242,92 @@ window.Prebuilt = (function () {
   // 一句 miss 就遍历全部 textEntries（实测 800 章书每次点目录 3000+ 次遍历、
   // 120ms 长任务）。同一句文本在同一份清单下结果恒定，缓存后第二次起近乎零耗时。
   const hashResultCache = new Map();
+  const hashesResultCache = new Map();
   let hashResultOwner = '';
+  const JOIN_PUNCT_RE = /[。！？!?；;…，,、：:""''“”‘’「」『』《》（）()【】\[\]]/;
+
+  // 兼容旧分句：当新长句单条未命中时，检查它是否由旧清单里连续的 2~12 条短音频拼成。
+  // 用首字索引按前缀贪心拼合，允许片段边界存在 1~2 个引号/标点微差，单次耗时 <0.1ms。
+  function matchSegmentsInCurrentIndex(text) {
+    if (!textMap || !entriesByFirstChar) return null;
+    const t = normMatch(text);
+    if (!t) return null;
+    const cached = hashesResultCache.get(t);
+    if (cached !== undefined) return cached;
+    const target = compactMatch(t);
+    if (target.length < 4) { hashesResultCache.set(t, null); return null; }
+
+    const hashes = [];
+    let pos = 0;
+    let guard = 0;
+    while (pos < target.length && guard < 14) {
+      guard += 1;
+      // 跳过片段边界处可能多出来的 1~2 个引号/标点（如旧规则把右引号甩到下一句）
+      let skipped = 0;
+      while (pos < target.length && skipped < 2 && JOIN_PUNCT_RE.test(target[pos])) {
+        // 仅当直接匹配不到时才跳过标点
+        const b0 = entriesByFirstChar.get(target[pos]);
+        let directHit = false;
+        if (b0) {
+          for (let i = 0; i < b0.length; i++) {
+            if (target.startsWith(b0[i].compact, pos)) { directHit = true; break; }
+          }
+        }
+        if (directHit) break;
+        pos += 1;
+        skipped += 1;
+      }
+      if (pos >= target.length) break;
+      const bucket = entriesByFirstChar.get(target[pos]);
+      if (!bucket || !bucket.length) { hashes.length = 0; break; }
+      let best = null;
+      for (let i = 0; i < bucket.length; i++) {
+        const item = bucket[i];
+        if (item.compact.length <= target.length - pos && target.startsWith(item.compact, pos)) {
+          if (!best || item.compact.length > best.compact.length) best = item;
+        }
+      }
+      // 允许最后一段比目标末尾少/多 1~2 个标点（如省略号归一 …… vs …）
+      if (!best) {
+        const rem = target.slice(pos);
+        const remTrim = rem.replace(/[。！？!?；;…，,、：:""''“”‘’「」『』《》（）()【】\[\]]+$/g, '');
+        if (remTrim.length >= 2) {
+          for (let i = 0; i < bucket.length; i++) {
+            const item = bucket[i];
+            const icTrim = item.compact.replace(/[。！？!?；;…，,、：:""''“”‘’「」『』《》（）()【】\[\]]+$/g, '');
+            if (icTrim && icTrim === remTrim) { best = { compact: rem, hash: item.hash }; break; }
+          }
+        }
+      }
+      if (!best) { hashes.length = 0; break; }
+      hashes.push(best.hash);
+      pos += best.compact.length;
+    }
+    // 尾部仅剩标点视为已完整覆盖
+    while (pos < target.length && JOIN_PUNCT_RE.test(target[pos])) pos += 1;
+    const out = (pos >= target.length && hashes.length >= 2) ? hashes : null;
+    if (hashesResultCache.size > 30000) hashesResultCache.clear();
+    hashesResultCache.set(t, out);
+    return out;
+  }
+
+  // 返回命中该句的一组预合成 hash（单条命中返回 [h]，旧短句拼合命中返回 [h1, h2, ...]）。
+  function hashesForText(bookId, voice, text) {
+    const h = hashForText(bookId, voice, text);
+    if (h) return [h];
+    const owner = (bookId || '') + '|' + (voice || '');
+    if (!textMap || textMapOwner !== owner) return null;
+    return matchSegmentsInCurrentIndex(text);
+  }
+
+  // 供正文绿线/点读快速判定：在当前已加载的清单索引里，这句是否能直接命中或由多条旧短音频拼合命中。
+  function canMatchText(text) {
+    if (!textMap) return false;
+    const t = normMatch(text);
+    if (!t) return false;
+    if (textMap[t]) return true;
+    return !!matchSegmentsInCurrentIndex(t);
+  }
   function hashForText(bookId, voice, text) {
     const owner = (bookId || '') + '|' + (voice || '');
     if (hashResultOwner !== owner) { hashResultCache.clear(); hashResultOwner = owner; }
@@ -261,9 +363,14 @@ window.Prebuilt = (function () {
             const e = textEntries[i];
             const eLen = coreLen(e.text);
             if (tLen < 4 || eLen < 4) continue;
-            // 长度相差超过 35% 视为不同句，避免小标题命中整段合并音频
-            if (Math.max(tLen, eLen) / Math.min(tLen, eLen) > 1.35) continue;
-            if (e.text.indexOf(t) >= 0 || t.indexOf(e.text) >= 0) {
+            // 若旧条目只是当前长句的一小段子串（eLen < tLen），不能只播这一小段，
+            // 仅允许极小差异（<=10%，如标点/空格差），否则交给 hashesForText 做多段完整拼合。
+            if (e.text.indexOf(t) >= 0) {
+              if (Math.max(tLen, eLen) / Math.min(tLen, eLen) > 1.35) continue;
+              const diff = Math.abs(eLen - tLen);
+              if (diff < bestDiff) { bestDiff = diff; best = e.hash; }
+            } else if (t.indexOf(e.text) >= 0) {
+              if (Math.max(tLen, eLen) / Math.min(tLen, eLen) > 1.1) continue;
               const diff = Math.abs(eLen - tLen);
               if (diff < bestDiff) { bestDiff = diff; best = e.hash; }
             }
@@ -522,6 +629,22 @@ window.Prebuilt = (function () {
   // 进朗读面板时此处会被连续调用（绿线 + 章节状态 + 进度），800ms 内复用结果，
   // 避免重复拉取/重复归并同一份清单——这是首次点进朗读卡顿的主因之一。
   let aggCache = null, aggAt = 0, aggInflight = null;
+  // 章节数量优先取服务端核对过文件的清单。离线时保留桌面文件服务回退。
+  async function chapterInventory(bookId, voice) {
+    try {
+      const response = await apiFetch(apiBase() + '/prebuilt/manifest-all?bookId=' +
+        encodeURIComponent(bookId) + '&voice=' + encodeURIComponent(voice || ''),
+        { cache: 'no-store' }, isDesktopShell() ? 6000 : 9000);
+      if (response.ok) {
+        const result = await response.json();
+        // 删除最后一条后，服务端返回的空清单也是有效结果，不能回退到旧统计。
+        const manifest = result.ok && result.manifest === null
+          ? { bookId, entries: {}, chapters: [] } : result.manifest;
+        if (manifest && manifest.entries) return { manifest, ...manifestStats(manifest), verified: true };
+      }
+    } catch (_) { /* 断网时使用本机清单 */ }
+    return aggregate(bookId, voice);
+  }
   async function aggregate(bookId, preferredVoice) {
     const key = apiBase() + '|' + String(bookId || '') + '|' + String(preferredVoice || '');
     const now = Date.now();
@@ -559,10 +682,10 @@ window.Prebuilt = (function () {
     aggInflight = { key, p: task };
     try {
       const value = await task;
-      aggCache = { key, value }; aggAt = Date.now();
+      if (aggInflight && aggInflight.p === task) { aggCache = { key, value }; aggAt = Date.now(); }
       return value;
     } finally {
-      if (aggInflight && aggInflight.key === key) aggInflight = null;
+      if (aggInflight && aggInflight.p === task) aggInflight = null;
     }
   }
 
@@ -684,7 +807,27 @@ window.Prebuilt = (function () {
   }
 
   const statusProbeAt = Object.create(null);
-  async function status(bookId, voice) {
+
+  // 管理器同款兜底：按书查正在跑的任务（/prebuilt/jobs，枚举所有音色），
+  // 绕开按音色 status 的 key 错配与 30 秒枚举节流。管理器能看到任务在走、
+  // 状态栏进度却卡住，就是这里只有按音色查一条路造成的。
+  async function activeJobByBook(bookId) {
+
+    try {
+      const r = await apiFetch(apiBase() + '/prebuilt/jobs', { cache: 'no-store' }, 1500);
+      if (!r.ok) return null;
+      const d = await r.json();
+      const list = (d && d.jobs) || [];
+      const mine = list.filter(j => j && String(j.bookId) === String(bookId || '') &&
+        (j.state === 'running' || j.state === 'cancelling'));
+      if (!mine.length) return null;
+      mine.sort((a, b) =>
+        (a.state === 'running' ? 0 : 1) - (b.state === 'running' ? 0 : 1) ||
+        (Number(b.done) || 0) - (Number(a.done) || 0));
+      return mine[0];
+    } catch (e) { return null; }
+  }
+  async function status(bookId, voice, strict) {
     const idle = { state: 'idle', total: 0, done: 0, errors: 0 };
     const useVoice = resolvedVoice(bookId, voice);
     const ask = async (v) => {
@@ -694,6 +837,15 @@ window.Prebuilt = (function () {
     };
     try {
       const st = await ask(useVoice);
+      if (!st && strict) throw new Error('无法读取合成任务');
+      if (st && (st.state === 'running' || st.state === 'cancelling')) return st;
+      // 管理器同款兜底：音色错配/枚举节流把按音色查询查成 idle 时，任务可能还在跑。
+      // 读 jobs 找到本书活跃任务就直接返回它的进度，状态栏跟管理器一起走，不再卡住。
+      const liveJob = await activeJobByBook(bookId);
+      if (liveJob) {
+        if (liveJob.voice) rememberVoice(bookId, liveJob.voice);
+        return liveJob;
+      }
       if (st && st.state !== 'idle') return st;
       // 当前音色查不到任务时，不能只依赖 detectedVoices 的旧缓存（它可能记着别的书/旧音色），
       // 否则任务明明在跑却查成 idle，前端退回用「当前朗读队列」当分母显示 782/782 100%。
@@ -729,7 +881,7 @@ window.Prebuilt = (function () {
         }
       }
       return st || idle;
-    } catch (e) { return idle; }
+    } catch (e) { if (strict) throw e; return { ...idle, unavailable: true }; }
   }
 
   function audioUrl(bookId, voice, hash) {
@@ -1049,8 +1201,15 @@ window.Prebuilt = (function () {
 
   // 删除某本书的所有本机预合成缓存，并清掉与它相关的内存/持久化索引。
   // 不传 voice 时按 bookId 前缀一次清掉这本书的全部音色，避免换音色后留下残余音频。
+  function invalidateManifests() {
+    desktopRevision++;
+    desktopManifests = desktopInflight = null;
+    maCache.clear();
+    aggCache = aggInflight = null;
+  }
   function forgetBook(bookId) {
     if (!bookId) return;
+    invalidateManifests();
     delete detectedVoices[bookId];
     delete voiceProbedAt[bookId];
     const ownerPrefix = (bookId || '') + '|';
@@ -1083,35 +1242,150 @@ window.Prebuilt = (function () {
     } catch (e) { /* ignore */ }
   }
 
-  async function removeLocal(bookId) {
-    if (!bookId) return { removed: 0, bytes: 0 };
-    let list = [];
-    if (window.BookStore && BookStore.listPrebuilt) {
-      try { list = await BookStore.listPrebuilt((bookId || '') + '|') || []; } catch (e) { list = []; }
+  function excludedHashes(bookId) {
+    return new Set(JSON.parse(localStorage.getItem('reader.pb.exclude.' + bookId) || '[]'));
+  }
+  const deleting = new Map(), deletionVersions = new Map();
+  function deleteVersion(id) { return deletionVersions.get(id) || 0; }
+  function deleteStatus(id) { return deleting.get(id) || ''; }
+  const deletionCounts = new Map();
+  function deleteCounts(id) { return deletionCounts.get(id); }
+  function reportDelete(id, text, counts) {
+    if (text && deleting.get(id) === text) return;
+    if (text) deleting.set(id, text);
+    else deleting.delete(id);
+    if (counts) deletionCounts.set(id, counts);
+    else deletionCounts.delete(id);
+    window.dispatchEvent(new CustomEvent('reader-audio-delete', { detail: { id, text, counts } }));
+  }
+  function reportCounts(id, done, total) {
+    if (!deleting.has(id) || !Number.isSafeInteger(total) || total <= 0 ||
+        !Number.isSafeInteger(done) || done < 0 || done > total) return;
+    const remaining = total - done;
+    const percent = Math.floor(done * 100 / total);
+    reportDelete(id, '正在删除离线语音，剩余 ' + remaining + ' / ' + total + ' 条（' + percent + '%）',
+      { remaining, total, percent });
+  }
+  async function showDeleteComplete(id, total) {
+    if (!deleting.has(id) || !Number.isSafeInteger(total) || total <= 0) return;
+    reportDelete(id, '已删除 ' + total + ' 条离线语音（100%）',
+      { remaining: 0, total, percent: 100, finished: true });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  async function requestDeletion(id, route, body) {
+    let active = true, timer;
+    const poll = async () => {
+      try {
+        const response = await apiFetch(apiBase() + '/prebuilt/delete-progress?bookId=' +
+          encodeURIComponent(id), { cache: 'no-store' }, 1500);
+        if (response.status === 404) return;
+        const progress = await response.json();
+        if (!active) return;
+        if (progress.stage === 'deleting') reportCounts(id, progress.done, progress.total);
+        if (progress.stage === 'scanning') reportDelete(id, progress.total
+          ? '正在统计，已找到 ' + progress.total + ' 条语音' : '正在统计待删除的语音…');
+        if (progress.stage === 'stopping') reportDelete(id, '正在等待本书合成停止…');
+      } catch (_) { /* 查询失败不影响删除请求 */ }
+      if (active) timer = setTimeout(poll, 160);
+    };
+    if (deleting.has(id)) timer = setTimeout(poll, 60);
+    try {
+      return await fetch(apiBase() + route, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+    } finally {
+      active = false;
+      clearTimeout(timer);
     }
-    const bytes = list.reduce((sum, item) => sum + Number(item && item.size ? item.size : 0), 0);
-    if (window.BookStore && BookStore.clearPrebuilt) {
-      await BookStore.clearPrebuilt((bookId || '') + '|');
+  }
+  async function beginDelete(id) {
+    if (!id || deleting.has(id)) return false;
+    deletionVersions.set(id, deleteVersion(id) + 1);
+    reportDelete(id, '正在删除离线语音，先停止本书任务…');
+    // 先取消，按章核对共用句子的期间也不再合成。手机离线仍允许清本机。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const res = await fetch(apiBase() + '/prebuilt/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookId: id }), signal: controller.signal
+      });
+      if (!res.ok) throw new Error('取消失败');
+    } catch (e) {
+      if (window.AndroidTTS && window.toast) window.toast('未能确认电脑任务已停止，继续清理手机语音');
+    } finally { clearTimeout(timer); }
+    reportDelete(id, '正在删除离线语音…');
+    return true;
+  }
+  function endDelete(id) {
+    invalidateManifests();
+    reportDelete(id, '');
+  }
+  async function deleteLocalRows(id, rows) {
+    const keys = rows.map(r => r.key).filter(Boolean);
+    let removed = 0;
+    reportCounts(id, 0, keys.length);
+    for (let i = 0; i < keys.length; i += 500) {
+      removed += await BookStore.deletePrebuilt(keys.slice(i, i + 500));
+      reportCounts(id, removed, keys.length);
+    }
+    await showDeleteComplete(id, removed);
+    return removed;
+  }
+
+  async function removeChapter(bookId, chapter, texts, shared, mobile) {
+    let deleted = 0;
+    if (mobile) {
+      const wanted = new Set(texts), keep = new Set(shared);
+      const rows = await BookStore.listPrebuilt(localBookPrefix(bookId));
+      const hits = rows.filter(e => wanted.has(e.text) && !keep.has(e.text));
+      const excluded = excludedHashes(bookId);
+      hits.forEach(e => excluded.add(e.hash));
+      localStorage.setItem('reader.pb.exclude.' + bookId, JSON.stringify(Array.from(excluded)));
+      deleted = await deleteLocalRows(bookId, hits);
+    } else {
+      // 独立路由，旧服务不支持时绝不回退到整书删除。
+      const resp = await requestDeletion(bookId, '/prebuilt/delete-chapter', {
+        bookId, chapter: chapter.length === 1 ? chapter[0] : chapter, texts, shared
+      });
+      if (resp.status === 404) throw new Error('请重启电脑语音服务后再按章删除');
+      const result = await resp.json();
+      if (!resp.ok && result.error === '请选择一个章节' && chapter.length > 1)
+        throw new Error('当前语音服务仅支持单章删除，请重启语音服务后重试');
+      if (!resp.ok || !result.ok) throw new Error(result.error || '删除失败');
+      deleted = result.deleted;
+      await showDeleteComplete(bookId, result.audioDeleted);
     }
     forgetBook(bookId);
-    return { removed: list.length, bytes: bytes };
+    return deleted;
+  }
+
+  async function removeLocal(bookId) {
+    if (!bookId) return { removed: 0, bytes: 0 };
+    const list = await BookStore.listPrebuilt(bookId + '|') || [];
+    const bytes = list.reduce((sum, item) => sum + Number(item.size || 0), 0);
+    const removed = await deleteLocalRows(bookId, list);
+    forgetBook(bookId);
+    markUserDeleted(bookId); // 记住是用户主动删的：后台自动下载不得把这本书的音频补回来
+    return { removed, bytes };
   }
 
   // 删除电脑上这本书的全部预合成音频；不传 voice 时删除所有音色。
   // 删除书籍时由桌面端调用，手机端只清理本机缓存，避免误删电脑书库里的书。
   async function removeRemote(bookId, voice) {
     if (!bookId) return { removed: 0 };
-    const resp = await fetch(apiBase() + '/prebuilt/delete', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bookId: bookId, voice: voice || '' })
-    });
+    const resp = await requestDeletion(bookId, '/prebuilt/delete', { bookId, voice: voice || '' });
     if (!resp.ok) {
       let msg = 'HTTP ' + resp.status;
       try { const e = await resp.json(); msg = e.error || msg; } catch (_) {}
       throw new Error(msg);
     }
+    const result = await resp.json();
     forgetBook(bookId);
-    return await resp.json();
+    if (!result.ok) throw new Error(result.error || (result.errors || []).join('；') || '部分语音删除失败');
+    await showDeleteComplete(bookId, result.audioDeleted);
+    return result;
   }
 
   // 本机已下载音频对应的句子原文（手机端用于在正文划出可用句子）
@@ -1139,7 +1413,13 @@ window.Prebuilt = (function () {
 
   // 把当前书在电脑上已合成好的音频下载到本机；每项 {hash,text,at,voice,voices}。
   // onProgress(done, total) 用于界面显示进度；返回 {downloaded, skipped, failed, total, cancelled}。
-  async function downloadLocal(bookId, voice, entries, onProgress) {
+  async function downloadLocal(bookId, voice, entries, onProgress, automatic) {
+    const version = deleteVersion(bookId);
+    const interrupted = () => deleting.has(bookId) || version !== deleteVersion(bookId);
+    if (interrupted() || (automatic && isUserDeleted(bookId)))
+      return { downloaded: 0, replaced: 0, skipped: 0, failed: 0, cancelled: true };
+    if (!automatic) localStorage.removeItem('reader.pb.exclude.' + bookId);
+    clearUserDeleted(bookId); // 用户主动下载（含手动点下载）即撤销删除标记，恢复自动下载
     if (!window.BookStore || !BookStore.putPrebuilt) throw new Error('本机不支持离线音频缓存');
     const list = Array.isArray(entries) ? entries : [];
     let downloaded = 0, skipped = 0, failed = 0, replaced = 0, cancelled = false;
@@ -1159,7 +1439,7 @@ window.Prebuilt = (function () {
       });
     } catch (e) { /* 读不到时就当本机没有 */ }
     for (let i = 0; i < list.length; i++) {
-      if (downloadCancelled) { cancelled = true; break; }
+      if (downloadCancelled || interrupted()) { cancelled = true; break; }
       const item = list[i] || {};
       const h = item.hash;
       if (!h) continue;
@@ -1202,6 +1482,7 @@ window.Prebuilt = (function () {
           format: fixed.format, mime: fixed.blob.type, downloadedAt: Date.now(),
           remoteAt: remoteAt, remoteVoice: item.voice || ''
         };
+        if (interrupted() || downloadCancelled) { cancelled = true; break; }
         await BookStore.putPrebuilt(saved);
         // 同一句的老 key（书|音色|hash）一并删掉，从根上消除「一句两份」，
         // 否则本机条数会按条目数虚高、甚至出现「已下载 2/1 句」。
@@ -1228,7 +1509,24 @@ window.Prebuilt = (function () {
   // ---- 手机端自动下载：电脑端有新预合成就增量拉到本机 ----
   const AUTO_KEY = 'reader.prebuilt.autoDownload';
   const AUTO_META = 'reader.prebuilt.autoMeta';   // 每本已同步到的 hash 水位（辅助跳过）
+  const USER_DELETED_KEY = 'reader.prebuilt.userDeleted'; // 用户手动删过本机离线语音的书：自动下载跳过，避免删了又被补回
   let autoRunning = false;
+
+  function readUserDeleted() {
+    try { const a = JSON.parse(localStorage.getItem(USER_DELETED_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+    catch (e) { return []; }
+  }
+  function markUserDeleted(bookId) {
+    if (!bookId) return;
+    try { const a = readUserDeleted(); if (a.indexOf(bookId) < 0) { a.push(bookId); localStorage.setItem(USER_DELETED_KEY, JSON.stringify(a)); } }
+    catch (e) { /* ignore */ }
+  }
+  function clearUserDeleted(bookId) {
+    if (!bookId) return;
+    try { const a = readUserDeleted().filter(x => x !== bookId); localStorage.setItem(USER_DELETED_KEY, JSON.stringify(a)); }
+    catch (e) { /* ignore */ }
+  }
+  function isUserDeleted(bookId) { return readUserDeleted().indexOf(bookId) >= 0; }
 
   function autoEnabled() {
     return isMobile() && localStorage.getItem(AUTO_KEY) !== '0';
@@ -1298,7 +1596,10 @@ window.Prebuilt = (function () {
       for (const b of remote) {
         if (downloadCancelled) { out.cancelled = true; break; }
         if (!b || !b.bookId || seenBooks.has(b.bookId)) continue;
+        if (isUserDeleted(b.bookId)) continue; // 用户手动删过本书的离线语音：不再自动下载补回
         seenBooks.add(b.bookId);
+        const version = deleteVersion(b.bookId);
+        if (deleting.has(b.bookId)) continue;
         const voice = b.voice || '';
         const hashes = Array.isArray(b.hashes) ? b.hashes : [];
         if (!hashes.length) continue;
@@ -1331,7 +1632,8 @@ window.Prebuilt = (function () {
           remoteEntries = (m && m.entries) || {};
         } catch (e) { /* 清单取不到时照常下载，只是不带原文/音色 */ }
 
-        const pending = hashes.filter(h => h).filter(h => {
+        const excluded = excludedHashes(b.bookId);
+        const pending = hashes.filter(h => h && !excluded.has(h)).filter(h => {
           const e = remoteEntries[h] || {};
           const at = Number(e.at || 0);
           const old = have.get(h);
@@ -1351,7 +1653,8 @@ window.Prebuilt = (function () {
           return { hash: h, text: e.text || '', at: Number(e.at || 0),
                    voice: voices[0] || '', voices: voices };
         });
-        const r = await downloadLocal(b.bookId, '*', entries, null);
+        if (version !== deleteVersion(b.bookId)) continue;
+        const r = await downloadLocal(b.bookId, '*', entries, null, true);
         out.downloaded += r.downloaded;
         out.replaced += r.replaced || 0;
         out.failed += r.failed;
@@ -1400,9 +1703,10 @@ window.Prebuilt = (function () {
   }
 
   return {
-    norm, manifest, manifestAll, aggregate, list, summary, statusBooks, load, hashForText, isCoveredByNext, status, audioUrl, start, cancel, cancelBeacon,
+    norm, manifest, manifestAll, aggregate, list, summary, statusBooks, load, hashForText, hashesForText, canMatchText, isCoveredByNext, status, audioUrl, start, cancel, cancelBeacon,
     fetchAudioBlob, clearAudioCache, apiBase, localKey, localPrefix, localBookPrefix, localCount, localTexts, downloadLocal, pendingLocal,
-    removeLocal, removeRemote,
+    beginDelete, endDelete, deleteStatus, deleteVersion, deleteCounts,
+    chapterInventory, invalidateManifests, removeLocal, removeRemote, removeChapter, normMatch, markUserDeleted, clearUserDeleted, isUserDeleted,
     manifestBytes, formatBytes, formatLabel, fixBlobType, localInfo,
     autoDownload, autoEnabled, setAutoEnabled, cancelDownload, resetDownloadCancel,
     remoteVoice, rememberVoice, resolvedVoice,

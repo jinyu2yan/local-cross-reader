@@ -1,6 +1,7 @@
 package com.example.localreader
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -30,11 +31,15 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.WindowInsets
 import android.widget.LinearLayout
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,6 +72,7 @@ class MainActivity : Activity() {
     // 锁屏后 CPU 休眠会让系统 TTS 的下一句接不上，朗读期间持有一份部分唤醒锁。
     private var ttsWakeLock: PowerManager.WakeLock? = null
     private lateinit var statusSpacer: View
+    private var pendingCover: ByteArray? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
     // 系统媒体会话：让朗读像媒体一样出现在通知栏/锁屏，并接受耳机、蓝牙、系统媒体键的播放/暂停。
@@ -150,6 +156,8 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(TtsBridge(), "AndroidTTS")
         webView.addJavascriptInterface(ThemeBridge(), "ReaderTheme")
         webView.addJavascriptInterface(MediaBridge(), "AndroidMedia")
+        webView.addJavascriptInterface(CoverBridge(), "ReaderCover")
+        webView.addJavascriptInterface(ScreenBridge(), "ReaderScreen")
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 view: WebView?,
@@ -158,11 +166,18 @@ class MainActivity : Activity() {
             ): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
+                val image = params?.acceptTypes?.any { it.startsWith("image/") } == true
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "*/*"
+                    type = if (image) "image/*" else "*/*"
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                 }
-                startActivityForResult(Intent.createChooser(intent, "选择书籍"), 1001)
+                try {
+                    startActivityForResult(Intent.createChooser(intent, if (image) "选择封面" else "选择书籍"), 1001)
+                } catch (_: Exception) {
+                    fileCallback = null
+                    callback?.onReceiveValue(null)
+                }
                 return true
             }
         }
@@ -312,13 +327,16 @@ class MainActivity : Activity() {
             )
             .build()
         session.setPlaybackState(state)
-        session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, mediaTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, "本地阅读器")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, placeholderDuration)
-                .build()
-        )
+        val metaBuilder = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, mediaTitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "本地阅读器")
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, placeholderDuration)
+        // 显式传入 APK 当前图标作为媒体封面，绕过 SystemUI 对旧应用图标的顽固缓存
+        loadAppIconBitmap(this)?.let { bmp ->
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp)
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, bmp)
+        }
+        session.setMetadata(metaBuilder.build())
         session.isActive = true
         if (mediaPlaying) requestAudioFocus() else abandonAudioFocus()
     }
@@ -354,6 +372,24 @@ class MainActivity : Activity() {
         @JvmStatic var playbackTitle: String = "本地阅读器"
         @JvmStatic var playbackPlaying: Boolean = false
         @JvmStatic var playbackToken: MediaSession.Token? = null
+        @Volatile private var cachedAppIcon: Bitmap? = null
+
+        @JvmStatic
+        fun loadAppIconBitmap(context: Context): Bitmap? {
+            cachedAppIcon?.let { return it }
+            return try {
+                val drawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher) ?: return null
+                val size = 256
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                drawable.setBounds(0, 0, size, size)
+                drawable.draw(canvas)
+                cachedAppIcon = bmp
+                bmp
+            } catch (e: Exception) {
+                null
+            }
+        }
 
         // 媒体通知构建（Activity 回退路径和前台服务共用同一份）
         @JvmStatic
@@ -389,6 +425,7 @@ class MainActivity : Activity() {
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(action)
+            loadAppIconBitmap(context)?.let { builder.setLargeIcon(it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && playbackToken != null) {
                 builder.setStyle(
                     Notification.MediaStyle()
@@ -397,6 +434,20 @@ class MainActivity : Activity() {
                 )
             }
             return builder.build()
+        }
+    }
+
+    // 手机端「不熄屏」开关：页面勾选后给 Activity 窗口加 FLAG_KEEP_SCREEN_ON，
+    // 屏幕就不会因超时自动熄灭；按电源键仍可正常锁屏，关掉开关恢复系统默认。
+    inner class ScreenBridge {
+        @JavascriptInterface
+        fun setKeepAwake(enabled: Boolean) {
+            runOnUiThread {
+                try {
+                    val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    if (enabled) window.addFlags(flag) else window.clearFlags(flag)
+                } catch (e: Exception) { /* ignore */ }
+            }
         }
     }
 
@@ -504,21 +555,87 @@ class MainActivity : Activity() {
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
+    private fun coverNotice(text: String) = runOnUiThread {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    // 只接受阅读器生成的 JPEG。由用户在系统选择器中指定输出位置。
+    inner class CoverBridge {
+        @JavascriptInterface
+        fun saveJpeg(filename: String, base64: String) {
+            if (base64.length !in 4..1048576 || !base64.startsWith("/9j/")) {
+                coverNotice("封面图片无效")
+                return
+            }
+            val bytes = try { android.util.Base64.decode(base64, android.util.Base64.DEFAULT) }
+                catch (_: IllegalArgumentException) { coverNotice("封面图片无效"); return }
+            runOnUiThread {
+                if (pendingCover != null || webView.url?.substringBefore('#') != "file:///android_asset/reader/index.html") return@runOnUiThread
+                pendingCover = bytes
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/jpeg"
+                        putExtra(Intent.EXTRA_TITLE, filename.substringAfterLast('/').removeSuffix(".jpg").take(90) + ".jpg")
+                    }, 1002)
+                } catch (_: Exception) {
+                    pendingCover = null
+                    coverNotice("无法打开封面保存窗口")
+                }
+            }
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 1002) {
+            val bytes = pendingCover
+            pendingCover = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) return
+            if (bytes == null) { coverNotice("请重新保存封面"); return }
+            thread {
+                try {
+                    requireNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) }
+                    coverNotice("已保存封面")
+                } catch (_: Exception) { coverNotice("封面保存失败") }
+            }
+            return
+        }
         if (requestCode != 1001) return
         val callback = fileCallback ?: return
         fileCallback = null
-        if (resultCode == RESULT_OK && data?.data != null) {
-            callback.onReceiveValue(arrayOf(data.data!!))
-        } else {
-            callback.onReceiveValue(null)
+        val files = linkedSetOf<Uri>()
+        if (resultCode == RESULT_OK) {
+            data?.data?.let { files.add(it) }
+            data?.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { files.add(it) }
+            }
         }
+        callback.onReceiveValue(if (files.isEmpty()) null else files.toTypedArray())
     }
 
     @Suppress("MissingSuperCall", "DEPRECATION")
     override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+        // 交给页面决定：阅读页/面板返回先回书架；页面返回 false（已在书架）时才弹退出确认。
+        // evaluateJavascript 是异步的，用 ValueCallback 接结果，避免一律直接退出。
+        webView.evaluateJavascript(
+            "(function(){try{return window.readerHandleBack ? !!window.readerHandleBack() : false;}catch(e){return false;}})()",
+            android.webkit.ValueCallback { result ->
+                val handled = result == "true"
+                if (!handled) runOnUiThread { confirmExit() }
+            })
+    }
+
+    private fun confirmExit() {
+        try {
+            AlertDialog.Builder(this)
+                .setTitle("退出阅读器")
+                .setMessage("确定要退出阅读器吗？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("退出") { _, _ -> finish() }
+                .show()
+        } catch (e: Exception) { finish() }
     }
 
     override fun onPause() {

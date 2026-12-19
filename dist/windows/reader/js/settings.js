@@ -3,11 +3,11 @@ window.Settings = (function () {
   const KEY = 'reader.settings.v1';
   const TS_KEY = 'reader.settings.updatedAt';
   // 这些是「本机怎么连电脑」的配置，绝不能被另一端同步覆盖。
-  const DEVICE_KEYS = ['syncAddress', 'pcHost', 'localAiUrl', 'autoReleaseGpt'];
+  const DEVICE_KEYS = ['syncAddress', 'pcHost', 'localAiUrl', 'autoReleaseGpt', 'keepAwake'];
   // 手机端默认连这台电脑；桌面端走本机同源，不使用这个地址。
-  const MOBILE_HOST = '192.168.2.8';
+  const MOBILE_HOST = '';
   const isMobile = () => !!window.AndroidTTS || location.protocol === 'file:';
-  const mobileBase = () => 'http://' + MOBILE_HOST + ':8766';
+  const mobileBase = () => MOBILE_HOST ? 'http://' + MOBILE_HOST + ':8766' : '';
   const DEFAULTS = {
     theme: 'dark',
     font: 'system',
@@ -19,8 +19,14 @@ window.Settings = (function () {
     activeMarkColor: '',
     // 已读黄标的半透明程度：null=跟随主题自带的透明度；0.1~0.9=用户自定。
     readMarkAlpha: null,
-    size: 18,
-    line: 30,
+    // 正文标记视觉风格预设：classic(默认荧光) | underline(雅致双线) | tint(柔雾淡底) | ink(暖纸墨韵) | clean(极简专注)
+    markStyle: 'classic',
+    size: 30,
+    line: 50,
+    // 当前倍数由 BookSettings 按书和阅读模式恢复。
+    lineMultiplier: 1.5,
+    autoLineDefault: false,
+    autoLine: false,
     para: 10,
     margin: 36,
     mode: 'page',
@@ -28,8 +34,10 @@ window.Settings = (function () {
     txtEncoding: '',
     // 正文繁体转简体显示（双端通用，重新打开书籍生效）
     simplifiedChinese: false,
+    // 保留 EPUB 原书自带的精排样式（装饰底纹、引文框、特殊段距/行距/局部字体）
+    preserveBookStyle: false,
     ttsEngine: 'auto',
-    ttsVoice: 'gpt_cn_manbo',
+    ttsVoice: 'aishell_0',
     rate: 100,
     pitch: 100,
     // 每种音色各自记住的朗读语速：{ [voiceId]: rate }。系统默认音色用空字符串作 key。
@@ -46,6 +54,8 @@ window.Settings = (function () {
     forceFreshVoice: false,
     // 空闲时自动释放 GPT 音色进程回收显存（仅 Windows 有意义）。关掉后音色常驻，随时可继续合成。
     autoReleaseGpt: true,
+    // 手机端屏幕常亮（不熄屏）：仅本机生效，不随阅读设置同步到另一端。
+    keepAwake: false,
     syncAddress: isMobile() ? mobileBase() : '',
     pcHost: isMobile() ? MOBILE_HOST : ''
   };
@@ -53,6 +63,9 @@ window.Settings = (function () {
   let current = Object.assign({}, DEFAULTS);
 
   const MARGIN_MIGRATED_KEY = 'reader.margin.migrated36';
+  // 一次性迁移：默认字号 18→30、行距 30→50（2026-12-13 放宽，用户嫌默认字号偏小）。
+  // 只迁移"仍是旧默认、且从未迁移过"的值，用户自己调过的保持不动。
+  const SIZE_MIGRATED_KEY = 'reader.size.migrated30';
   function load() {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
@@ -64,6 +77,17 @@ window.Settings = (function () {
           current.margin = 36;
           localStorage.setItem(MARGIN_MIGRATED_KEY, '1');
           localStorage.setItem(KEY, JSON.stringify(current));
+        }
+      } catch (e) { /* ignore */ }
+      // 迁移：旧默认字号 18 / 行距 30 → 新默认 30 / 50。只在未迁移过且仍是旧默认值时套用，
+      // 用户自己调过的（值不等于旧默认）原样保留，避免覆盖个人设置。
+      try {
+        if (!localStorage.getItem(SIZE_MIGRATED_KEY)) {
+          let touched = false;
+          if (Number(current.size) === 18) { current.size = 30; touched = true; }
+          if (Number(current.line) === 30) { current.line = 50; touched = true; }
+          localStorage.setItem(SIZE_MIGRATED_KEY, '1');
+          if (touched) localStorage.setItem(KEY, JSON.stringify(current));
         }
       } catch (e) { /* ignore */ }
     } catch (e) {
@@ -127,7 +151,7 @@ window.Settings = (function () {
   function shareable() {
     const out = {};
     Object.keys(current).forEach(key => {
-      if (!isDeviceKey(key)) out[key] = current[key];
+      if (!isDeviceKey(key) && key !== 'lineMultiplier') out[key] = current[key];
     });
     return out;
   }
@@ -138,7 +162,7 @@ window.Settings = (function () {
     const localTs = updatedAt();
     if (ts ? ts <= localTs : localTs > 0) return false;
     Object.keys(obj || {}).forEach(key => {
-      if (!isDeviceKey(key) && Object.prototype.hasOwnProperty.call(obj, key)) current[key] = obj[key];
+      if (key !== 'lineMultiplier' && !isDeviceKey(key) && Object.prototype.hasOwnProperty.call(obj, key)) current[key] = obj[key];
     });
     // 只能写「远端那次真实修改的时间」，绝不能写当下时间。
     // 同步动作本身不是用户操作：把它记成新时间，会让一台静置的电脑
@@ -190,14 +214,21 @@ window.Settings = (function () {
     };
   }
 
+  function lineRatio(s = current) {
+    if (!s.autoLine) return (Number(s.line) || 30) / (Number(s.size) || 18);
+    const ratio = Number(s.lineMultiplier) || 1.5;
+    return Math.max(1, Math.min(3, Math.round(ratio * 20) / 20));
+  }
+
   function apply() {
     document.body.dataset.theme = current.theme;
     document.body.dataset.font = current.font;
     // 滚动模式正文上下顶满阅读区（左右仍按 margin 控制行宽），样式表按此标记切换。
     document.body.dataset.readerMode = current.mode;
+    document.body.dataset.markStyle = current.markStyle || 'classic';
     const root = document.documentElement;
     root.style.setProperty('--reader-size', current.size + 'px');
-    root.style.setProperty('--reader-line', (Number(current.line) / current.size).toFixed(2));
+    root.style.setProperty('--reader-line', lineRatio().toFixed(2));
     root.style.setProperty('--reader-para', current.para + 'px');
     root.style.setProperty('--reader-margin', current.margin + 'px');
     // 标记色写在 body 行内以覆盖主题变量；没自定义就移除行内值让主题变量生效。
@@ -228,7 +259,7 @@ window.Settings = (function () {
 
   return {
     load, save, set, setLocal, getVoiceRate, setVoiceRate, reset, apply, touch, updatedAt, isDeviceKey, shareable, applyRemote,
-    markColors,
+    markColors, lineRatio,
     isMobile, defaultHost: () => MOBILE_HOST, mobileBase,
     get: () => current,
     defaults: () => Object.assign({}, DEFAULTS)

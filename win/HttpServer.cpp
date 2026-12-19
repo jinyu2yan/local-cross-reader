@@ -434,7 +434,7 @@ std::string MergeStateJson(const std::string& oldJson, const std::string& newJso
     std::map<std::string, std::string> incoming = JsonObjectItems(newJson);
     if (incoming.empty()) return oldJson;
     // 进度 / 书签 / 删除墓碑 / 按书设置：按书合并，取 actAt/updatedAt 新的
-    const char* mapKeys[] = { "progress", "bookmarks", "deleted", "bookSettings" };
+    const char* mapKeys[] = { "progress", "bookmarks", "deleted", "bookSettings", "bookCovers" };
     for (const char* k : mapKeys) {
         auto it = incoming.find(k);
         if (it == incoming.end()) continue;
@@ -535,6 +535,15 @@ std::string SafeName(const std::string& input) {
 void ScanPrebuilt(const std::wstring& dir, const std::wstring& base,
                   std::vector<std::pair<std::wstring, std::wstring>>& out,
                   const std::string& hash, bool findAudio) {
+    // Voice folders contain one manifest and potentially thousands of audio files.
+    if (!findAudio && dir != base) {
+        const auto manifest = dir + L"\\manifest.json";
+        const DWORD attrs = GetFileAttributesW(manifest.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            out.emplace_back(manifest.substr(base.size() + 1), manifest);
+            return;
+        }
+    }
     std::wstring pattern = dir + L"\\*";
     WIN32_FIND_DATAW fd = {};
     HANDLE h = FindFirstFileW(pattern.c_str(), &fd);

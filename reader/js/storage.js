@@ -1,10 +1,12 @@
 /* 本地书籍库：IndexedDB 保存原始文件，离线可用 */
 window.BookStore = (function () {
   const DB_NAME = 'local-reader';
+  // v7：新增 fonts 仓库——按需下载的阅读字体（宋体/楷体）二进制缓存，离线可用且不占安装包体积。
+  // v6：新增 readMarks 仓库——按 bookId 每本书独立存储已读黄标，彻底脱离 5MB localStorage 上限且单书增量写入。
   // v5：新增 prebuiltMeta 轻量仓库——只存文本/hash/大小，不含音频 blob。
   // 手机列清单/算占用/查 hash 只读它，不再 getAll 把上万条 MP3 blob 一起反序列化（实测 11500 句要 926ms）。
   // v4：新增 zhConv 仓库——繁简转换结果持久化保存到本机，重启软件不用重算。
-  const VERSION = 5;
+  const VERSION = 7;
   let dbPromise = null;
 
   function open() {
@@ -33,6 +35,14 @@ window.BookStore = (function () {
         // 繁简转换结果：key=繁体原文，value=简体。持久化保存，重启软件仍可直接读取。
         if (!db.objectStoreNames.contains('zhConv')) {
           db.createObjectStore('zhConv', { keyPath: 'k' });
+        }
+        // 已读黄标：按 bookId 每本书单独一条记录，避免 localStorage 5MB 爆额与整库重写卡顿。
+        if (!db.objectStoreNames.contains('readMarks')) {
+          db.createObjectStore('readMarks', { keyPath: 'bookId' });
+        }
+        // 按需下载的阅读字体包：key=id ('kai' | 'serif')，存储二进制 ArrayBuffer 供离线直接注入 FontFace。
+        if (!db.objectStoreNames.contains('fonts')) {
+          db.createObjectStore('fonts', { keyPath: 'id' });
         }
         // v4→v5：把旧音频库里每条的元数据回填到轻量表（一次性，旧数据才需要）。
         // 只取文本类字段，绝不把 blob 搬过去。
@@ -198,6 +208,37 @@ window.BookStore = (function () {
       return run('readwrite', store => {
         pairs.forEach(p => store.put({ k: p.k, v: p.v }));
       }, 'zhConv').catch(() => {});
+    },
+    // ---- 已读黄标（按 bookId 每本书独立记录） ----
+    getAllReadMarks() {
+      return run('readonly', store => store.getAll(), 'readMarks').then(list => list || []);
+    },
+    putReadMarks(bookId, rec) {
+      if (!bookId || !rec) return Promise.resolve();
+      return run('readwrite', store => store.put(Object.assign({ bookId }, rec)), 'readMarks');
+    },
+    deleteReadMarks(bookId) {
+      if (!bookId) return Promise.resolve();
+      return run('readwrite', store => store.delete(bookId), 'readMarks');
+    },
+    clearReadMarks() {
+      return run('readwrite', store => store.clear(), 'readMarks');
+    },
+    // ---- 按需下载的阅读字体包 ----
+    getFont(id) {
+      if (!id) return Promise.resolve(null);
+      return run('readonly', store => store.get(id), 'fonts');
+    },
+    putFont(item) {
+      if (!item || !item.id) return Promise.resolve();
+      return run('readwrite', store => store.put(item), 'fonts');
+    },
+    deleteFont(id) {
+      if (!id) return Promise.resolve();
+      return run('readwrite', store => store.delete(id), 'fonts');
+    },
+    listFonts() {
+      return run('readonly', store => store.getAll(), 'fonts').then(list => list || []);
     }
   };
 })();

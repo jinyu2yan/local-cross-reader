@@ -24,7 +24,7 @@ window.Sync = (function () {
         (!address || /^https?:\/\/127\.0\.0\.1(?::\d+)?\/?$/i.test(address))) {
       const savedHost = (Settings.get().pcHost || '').trim().replace(/^https?:\/\//i, '').split(/[:/]/)[0];
       const host = savedHost && savedHost !== '127.0.0.1' && savedHost !== 'localhost'
-        ? savedHost : (Settings.defaultHost && Settings.defaultHost()) || '192.168.2.8';
+        ? savedHost : (Settings.defaultHost && Settings.defaultHost()) || '';
       if (host) return 'http://' + host + ':8766';
     }
     if (!address && /^https?:$/.test(location.protocol)) return '';
@@ -307,9 +307,20 @@ window.Sync = (function () {
       }
       // 每本书的独立外观设置（按页/滚动分开）随 state 同步，逐本按时间戳合并。
       if (state.bookSettings && window.BookSettings) {
+        if (state.bookSettings.__folders__ && state.bookSettings.__folders__.page && window.ShelfFolders) {
+          const fc = ShelfFolders.importAll(state.bookSettings.__folders__.page.data);
+          if (fc && typeof window.readerFoldersChanged === 'function') window.readerFoldersChanged();
+        }
+        if (state.bookSettings.__stats__ && state.bookSettings.__stats__.page && window.ReadingStats) {
+          ReadingStats.importAll(state.bookSettings.__stats__.page.data);
+        }
         const changed = BookSettings.importAll(state.bookSettings);
         // 启动/后台同步时只合并数据，不重排正文（刚恢复的滚动锚点会被重排冲掉）。
         if (changed && !protectCurrent && !opts.quiet && window.readerApplyBookSettings) window.readerApplyBookSettings();
+      }
+      // 自定义封面随全量 state 同步到手机/电脑，按书取最新时间戳。
+      if (state.bookCovers && window.BookCovers) {
+        try { BookCovers.importAll(state.bookCovers); } catch (e) { /* ignore */ }
       }
       // 后台定时同步跳过会让眼前界面跳变的项目；启动时同样跳过，保证先按本机
       // 的位置/排版把书打开。只有用户手动拉取才全量应用远端设置和上次打开的书。
@@ -345,15 +356,27 @@ window.Sync = (function () {
       progress: local.progress,
       deleted: local.deleted,
       history: window.ReadingHistory ? ReadingHistory.exportAll() : [],
-      bookSettings: window.BookSettings ? BookSettings.exportAll() : {},
+      bookSettings: (function () {
+        const bs = Object.assign({}, window.BookSettings ? BookSettings.exportAll() : {});
+        if (window.ShelfFolders) {
+          const fd = ShelfFolders.exportAll();
+          bs.__folders__ = { page: { data: fd, updatedAt: fd.updatedAt || 0 } };
+        }
+        if (window.ReadingStats) {
+          const st = ReadingStats.exportAll();
+          bs.__stats__ = { page: { data: st, updatedAt: st.updatedAt || 0 } };
+        }
+        return bs;
+      })(),
       bookSettingsUpdatedAt: window.BookSettings ? BookSettings.updatedAt() : 0,
       infoBlocks: window.InfoBlocks ? window.InfoBlocks.exportAll() : { blocks: [], deleted: [] },
       lastBookId,
       booksMeta: {}
     };
-    // 高频 light 档只推小字段；readmarks 留给低频全量档，避免每轮 734KB。
+    // 高频 light 档只推小字段；readmarks 与 bookCovers 留给全量档，避免高频大流量。
     if (!opts.light) {
       payload.readmarks = window.ReadMarks ? ReadMarks.exportAll() : {};
+      payload.bookCovers = window.BookCovers ? BookCovers.exportAll() : {};
     }
     return request('/api/state', {
       method: 'PUT',

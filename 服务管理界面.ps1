@@ -70,16 +70,16 @@ function Write-Out([string]$s) {
 function Stop-All {
   Write-Out '[1/3] 关闭阅读器主程序...'
   $ps = Get-CimInstance Win32_Process -Filter "Name='LocalReader.exe'" -ErrorAction SilentlyContinue
-  foreach ($p in $ps) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+  foreach ($p in $ps) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $p.ProcessId -Timeout 2 -ErrorAction SilentlyContinue }
   Write-Out '      完成。'
   Write-Out '[2/3] 关闭语音服务 8766...'
   $cs = Get-NetTCPConnection -LocalPort 8766 -State Listen -ErrorAction SilentlyContinue
-  foreach ($c in $cs) { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue }
+  foreach ($c in $cs) { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue; Wait-Process -Id $c.OwningProcess -Timeout 2 -ErrorAction SilentlyContinue }
   Write-Out '      完成。'
   Write-Out '[3/3] 关闭 GPT 音色进程（仅整合包）...'
-  $gps = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  $gps = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -eq 'pythonw.exe' -and $_.CommandLine -like '*GPT-SoVITS-v5*' }
-  foreach ($p in $gps) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+  foreach ($p in $gps) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $p.ProcessId -Timeout 2 -ErrorAction SilentlyContinue }
   Write-Out '      完成，显存已释放。'
 }
 
@@ -101,14 +101,14 @@ function Show-Status {
       Write-Out ("  {0,-5} 监听中  PID={1}  {2}" -f $port, $c[0].OwningProcess, $p.Name)
     }
   }
-  $gps = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  $gps = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -eq 'pythonw.exe' -and $_.CommandLine -like '*GPT-SoVITS-v5*' }
   Write-Out ("  GPT 音色进程数: {0}" -f @($gps).Count)
 }
 
 $btnRestart.Add_Click({
   $out.Clear(); Write-Out '============ 重启所有服务 ============'
-  Stop-All; Start-Sleep -Seconds 2; Start-All
+  Stop-All; Start-All
 })
 
 $btnStop.Add_Click({

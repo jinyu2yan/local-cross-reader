@@ -11,16 +11,16 @@ android {
         applicationId "com.example.localreader"
         minSdk 24
         targetSdk 35
-        versionCode 287
-        versionName "3.179"
+        versionCode 350
+        versionName "3.240"
     }
 
     signingConfigs {
         release {
-            storeFile file('../reader.keystore')
-            storePassword 'reader123'
+            storeFile file(System.getenv('READER_SIGN_FILE') ?: '../reader.keystore')
+            storePassword System.getenv('READER_SIGN_PASSWORD')
             keyAlias 'reader'
-            keyPassword 'reader123'
+            keyPassword System.getenv('READER_SIGN_PASSWORD')
             v1SigningEnabled true
             v2SigningEnabled true
         }

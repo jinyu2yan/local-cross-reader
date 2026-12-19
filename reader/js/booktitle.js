@@ -3,7 +3,7 @@
    后续要接 LLM 时，只在 detect() 返回 filename 兜底后追加一层即可。 */
 window.BookTitle = (function () {
   const SITE_RE = /(?:www\.)?[\w-]+\.(?:com|cn|net|org|info|cc|me|tv|top|xyz|club)/i;
-  const NOISE_WORDS = '下载|最新|网址|论坛|电子书|小说|整理|制作|上传|资源|完结|全本|精校|校对|修订|全集|终版|免费|阅读|txt|epub|pdf|mobi|azw3';
+  const NOISE_WORDS = '下载|最新|网址|论坛|电子书|小说|整理|制作|上传|资源|完结|全本|精校|校对|修订|全集|终版|免费|阅读|txt|epub|pdf|mobi|azw3|md|html|htm|docx';
   const BAD_TITLES = /^(?:untitled|untitled\s*document|无标题|未命名|书名|book|document|新建文档|新建文本文档|读书|正文|正文\.txt|封面|版权|目录|简介|内容简介|序言|前言|楔子|序章|第一章|第一章.*)$/i;
 
   function decodeEntities(s) {
@@ -203,6 +203,31 @@ window.BookTitle = (function () {
       if (type === 'epub') { name = await fromEpub(buffer); source = name ? 'epub 元数据' : ''; }
       if (!name && type === 'pdf') { name = await fromPdf(buffer); source = name ? 'PDF 元数据' : ''; }
       if (!name && (type === 'mobi' || type === 'azw3')) { name = fromMobi(buffer, rawName); source = name ? 'MOBI 元数据' : ''; }
+      if (!name && type === 'md' && window.ReadAdapters && ReadAdapters.decodeText) {
+        try {
+          const text = ReadAdapters.decodeText(buffer.slice(0, Math.min(buffer.byteLength, 8192)));
+          const m = text.match(/^\s*#\s+(.+?)\s*#*$/m);
+          if (m && valid(m[1].trim())) { name = m[1].trim(); source = 'Markdown 标题'; }
+        } catch (e) { /* ignore */ }
+      }
+      if (!name && (type === 'html' || type === 'htm') && window.ReadAdapters && ReadAdapters.decodeText) {
+        try {
+          const text = ReadAdapters.decodeText(buffer.slice(0, Math.min(buffer.byteLength, 16384)));
+          const m = text.match(/<title[^>]*>([^<]+)<\/title>/i);
+          if (m && valid(m[1].trim())) { name = m[1].trim(); source = 'HTML 标题'; }
+        } catch (e) { /* ignore */ }
+      }
+      if (!name && type === 'docx' && window.JSZip) {
+        try {
+          const zip = await window.JSZip.loadAsync(buffer);
+          const core = zip.file('docProps/core.xml');
+          if (core) {
+            const xml = await core.async('text');
+            const m = xml.match(/<dc:title[^>]*>([^<]+)<\/dc:title>/i);
+            if (m && valid(m[1].trim())) { name = m[1].trim(); source = 'Word 属性'; }
+          }
+        } catch (e) { /* ignore */ }
+      }
       if (!name && type === 'txt') { name = fromTxt(buffer); source = name ? '正文首行' : ''; }
     }
     if (!name) {

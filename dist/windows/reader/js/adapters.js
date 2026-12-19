@@ -5,6 +5,14 @@
       new URL('vendor/pdf.worker.min.js', document.baseURI).href;
   }
 
+  // 按需下载的阅读字体：直接以二进制 ArrayBuffer 注入主文档和 EPUB iframe，
+  // 绕开安卓 file:// 与 blob: iframe 的跨源限制，且安装包无需内置 16MB 字体文件。
+  function installReaderFonts(doc) {
+    if (!doc || !window.ReaderFonts || !window.ReaderFonts.applyToDocument) return;
+    window.ReaderFonts.applyToDocument(doc);
+  }
+  installReaderFonts(document);
+
   function escapeHtml(text) {
     return String(text).replace(/[&<>"']/g, ch => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -12,14 +20,14 @@
   }
 
   // 滚动模式朗读跟句 = 游戏摄像机式的视线跟随，TXT / EPUB 共用这一套：
-  //   · 连续朗读时视线只往下走：句子离顶部还不到预留线（视口高 15%）时视口不滚，
-  //     让句子自己往下走；过了预留线才按句子文档位移滚动，把视线钉在它现在的屏幕高度。
+  //   · 连续朗读时视线只往下走：句子离顶部还不到预留线（视口高 25%）时视口不滚，
+  //     让句子自己往下走；过了预留线（直到 75% 以下）才按句子文档位移滚动，把视线钉在它现在的屏幕高度。
   //     所以顶部距离是自然走出来的，不是每次都带回一个固定点；手动滚过的偏移照旧保留。
   //   · 换章 / 首次起读 / 进度恢复：落点继承上一句稳定后的屏幕高度（prevRel），视线不跳；
   //     没有可继承的值时用预留线兜底。顶部留白由调用点按继承高度预先撑开，
   //     否则新章第一句在文档最顶端、继承高度比它靠下时会夹到 0、贴页顶。
-  //   · 句子冒出屏幕外（手动滚过头）：从哪边出去就从哪边回来——上方出去拉回顶部预留线，
-  //     下方出去拉回底部预留线。没有这层兜底时，出屏句子会按位移滚动永远卡在屏外回不来。
+  //   · 句子被手动滑出屏幕外：从上方出去就拉回顶部 25%，从下方出去就拉回底部 75%。
+  //     没有这层兜底时，出屏句子会按位移滚动永远卡在屏外回不来。
   function followSentenceScroll(ctx) {
     const s = ctx.s || { top: 0, max: 0, client: 0 };
     const pad = ctx.lift || 0; // 当前已加的「大框」padding-bottom
@@ -31,64 +39,55 @@
     const cleanAbsTop = absTop;
     const client = s.client || 0;
     const h = Math.min(ctx.elHeight || 0, client); // 句子高度，封顶到视口避免长句误判出屏
-    // 顶部预留线：句子离顶部不到它时先不滚，让句子自己走出来；冒出上方也拉回到它。
-    const reserve = client * 0.15;
-    // 继承的视线高度 = 上一句稳定后的屏幕位置（离顶部距离），先打 8 折再封顶视口一半：
-    // 完全照搬会把上一句的位置一路传下去、越翻越靠下；打折后视线略微上移，
-    // 上限 50% 保证新句不会落到屏幕下半部。首次朗读无继承值时用预留线兜底。
+    // 顶部预留线 25%：句子离顶部不到它时先不滚，让句子自己走出来；冒出上方也拉回到它。
+    // 底部对应 75%：句子从下方出屏时拉到视口 75% 处，不在 25~75% 之间干预它的屏幕高度。
+    const reserve = client * 0.25;
+    // 换章保留上一句的位置，最多距顶部半屏。
     const inherited = Number.isFinite(ctx.prevRel) ? ctx.prevRel : -1;
-    const aim = inherited >= 0 ? Math.min(inherited * 0.8, client * 0.5) : reserve;
+    const aim = inherited >= 0 ? Math.min(inherited, client * 0.5) : reserve;
 
     const continuous = !ctx.instant && !ctx.rebase && ctx.chapter === ctx.prevChapter &&
       Number.isFinite(ctx.prevTop) && client > 0;
     let wantScroll;
     let effAbsTop = cleanAbsTop; // 撑顶部留白后的句子文档坐标（返回值也用它，供下一句继承）
+    // 留白容量独立于朗读落点。增加留白时同步补偿滚动量。
+    const extra = beginFollowHead(ctx);
+    effAbsTop += extra;
+    // 短章原本不足一屏，新增的留白有一部分只填满视口。
+    const addedRange = extra ? ctx.scroller.scrollHeight - client - s.max : 0;
     if (ctx.rebase) {
-      // 换句起读（点另一句朗读）：不滚动视口、不带回，直接以新句现在的屏幕位置立基准。
-      // 否则 prevTop 还是上一句坐标，会被当成连续朗读按位移把新句拉到上一句的位置。
-      wantScroll = s.top;
+      wantScroll = s.top + extra;
     } else if (!continuous) {
-      // 换章 / 首次起读 / 进度恢复：落到继承的视线高度 aim。
-      // 新章第一句在文档最顶端，cleanAbsTop 往往小于 aim，滚动量会被夹到 0、句子贴页顶。
-      // 撑一段顶部留白把正文整体下移 (aim-cleanAbsTop)，句子靠留白落到 aim，视线不跳。
-      // 关键：必须同步补偿文档坐标，否则返回的 rel/docTop 是撑留白前的旧值，下一句继承就偏。
-      if (cleanAbsTop < aim - 1 && ctx.setHead) {
-        const addHead = aim - cleanAbsTop;
-        ctx.setHead((ctx.head || 0) + addHead);
-        effAbsTop = cleanAbsTop + addHead;
-      }
       wantScroll = effAbsTop - aim;
-    } else if (ctx.rel < 0) {
-      // 句子冒出屏幕上方：从上方出去就从上方回来，拉回顶部预留线。
-      wantScroll = cleanAbsTop - reserve;
-    } else if (ctx.rel > client - h) {
-      // 句子冒出屏幕下方：从下方出去就从下方回来，拉回底部预留线。
-      // 关键：这里必须在 rel<reserve 之前判，且不能用「按位移滚动」——
-      // 否则出屏句子会稳定在屏外 rel、后续每句都跟着卡在屏外，永远回不来。
-      wantScroll = cleanAbsTop - (client - reserve - h);
+    } else if (ctx.rel < 0 || ctx.rel > client - h) {
+      // 手动滑出屏幕：上方出去拉回顶部 25%，下方出去拉回底部 75%（底部留一个句高避免句子压线）。
+      // 必须先于「顶部预留区 / 按位移跟随」判断，否则出屏句子会稳定在屏外永远回不来。
+      const target = ctx.rel < 0 ? reserve : client - reserve - h;
+      wantScroll = effAbsTop - target;
     } else if (ctx.rel < reserve) {
       // 还在顶部预留区内：视口不滚，让句子自己往下走，走到预留线再开始跟随。
-      wantScroll = s.top;
+      wantScroll = s.top + extra;
     } else {
       // 已过预留线：按句子文档位移滚视口，当前句留在它现在的屏幕位置（视线不动）。
-      wantScroll = s.top + (cleanAbsTop - ctx.prevTop);
+      wantScroll = s.top + extra + (cleanAbsTop - ctx.prevTop);
     }
 
     // 「大框」：底部留白不仅要让句子停在视线高度，还要够把它手动拉到「屏幕最顶」。
-    // 原来只按 wantScroll（句子落在 aim≈视口15%）补 pad，最后一行拉到 max 时只能到
+    // 原来只按 wantScroll（句子落在 aim≈上半屏）补 pad，最后一行拉到 max 时只能到
     // rel≈aim，想往上顶却顶不上去——就是「下面余量不够、被往下顶」的根因。
     // 改为按句子文档坐标 absTop 补：pad >= absTop - physMax 才能让该句滚到 rel=0。
     // 「正正好好」就是 absTop-physMax，再多给一丢丢余量（半行、封顶 20px）兜底，别太多。
     // 句子还没贴到物理底（over<=0）时原本就能拉到顶，一点都不加，别让开头凭空多留白。
     // 只增不减；want 仍按 wantScroll 取，所以朗读落点不变，只是可滚范围变大。
-    const over = effAbsTop - physMax;
+    const over = effAbsTop - physMax - addedRange;
     const reachTop = over > 0 ? over + Math.max(8, Math.min(h * 0.5, 20)) : 0;
-    const need = Math.max(wantScroll - physMax, reachTop);
+    const need = Math.max(wantScroll - physMax - addedRange, reachTop);
     const newPad = Math.max(pad, need);
     if (ctx.setLift && Math.abs(newPad - pad) > 1) ctx.setLift(newPad);
     // padding 撑大后 s.max 会同步增大，设滚动位置时用新的 max。
-    const want = Math.max(0, Math.min(s.max + (newPad - pad), wantScroll));
+    const want = Math.max(0, Math.min(s.max + addedRange + (newPad - pad), wantScroll));
     if (Math.abs(s.top - want) > 1) ctx.setTop(want);
+    if (headSession && headSession.owner === ctx.owner) headSession.check();
     // 本句最终稳定在屏幕上的位置（离顶部距离），传给下一句继承视线高度。
     // 换章撑了留白时用 effAbsTop（含留白），否则下一句继承到的坐标会对不上。
     return {
@@ -216,16 +215,25 @@
     const total = Array.from(el.textContent || '').length;
     if (!total) return null;
 
-    // 收集该句下所有文本节点及其在整句中的字符偏移，供 Range 定位第 n 个字符。
-    const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT, null, false);
+    // 收集该句（含跨内联标签拆出的同号碎片）下所有文本节点及其在整句中的字符偏移。
+    const ttsId = el.getAttribute && el.getAttribute('data-tts');
+    const fragEls = (ttsId != null && doc.querySelectorAll)
+      ? Array.prototype.slice.call(doc.querySelectorAll('.tts-unit[data-tts="' + ttsId + '"]'))
+      : [el];
+    const targetEls = fragEls.length ? fragEls : [el];
     const nodes = [];
-    let node, acc = 0;
-    while ((node = walker.nextNode())) {
-      const len = Array.from(node.nodeValue || '').length;
-      nodes.push({ node: node, start: acc, len: len });
-      acc += len;
-    }
-    if (!nodes.length) return null;
+    let acc = 0;
+    targetEls.forEach(partEl => {
+      const walker = doc.createTreeWalker(partEl, NodeFilter.SHOW_TEXT, null, false);
+      let node;
+      while ((node = walker.nextNode())) {
+        const len = Array.from(node.nodeValue || '').length;
+        nodes.push({ node: node, start: acc, len: len });
+        acc += len;
+      }
+    });
+    if (!nodes.length || !acc) return null;
+    const totalChars = acc;
 
     // 第 n 个字符所在页（绝对列号）；换算掉 scale 后用布局坐标算。
     const pageAt = n => {
@@ -249,11 +257,11 @@
 
     // 逐字符采样（最多约 80 点）。列边界处字符测量会偶发跳到相邻列，
     // 先用前后邻居做中值滤波消掉单点噪声，再找真实的页号跳变点。
-    const stepN = Math.max(1, Math.floor(total / 80));
+    const stepN = Math.max(1, Math.floor(totalChars / 80));
     const raw = [];
-    for (let i = 0; i < total; i += stepN) {
+    for (let i = 0; i < totalChars; i += stepN) {
       const p = pageAt(i);
-      if (p != null) raw.push({ ratio: i / total, page: p });
+      if (p != null) raw.push({ ratio: i / totalChars, page: p });
     }
     if (raw.length < 2) return null;
     const smooth = raw.map((s, i) => {
@@ -412,6 +420,437 @@
     } catch (e) { return ''; }
   }
 
+  // 识别行内注释标号节点（如 <sup><a href="#fn1">1</a></sup>、<a epub:type="noteref">[1]</a>）：
+  // 只跳过独立的注释数字/符号角标，绝不碰文末注释正文，也不误杀 m²、10³、A+ 等科学上标。
+  const FOOTNOTE_REF_TEXT_RE = /^(?:[\[\(（〔【]?\s*(?:注\s*)?\d{1,4}\s*[\]\)）〕】]?|[\u2460-\u2473\u2474-\u2487\u2776-\u277F*†‡※]+|注\s*[一二三四五六七八九十百\d]{1,4})$/;
+  const FOOTNOTE_HREF_ID_RE = /(?:^|[-_:])(fn|note|footnote|endnote|noteref|comment|zhushi|duokan-footnote)[\w-]*$/i;
+
+  function hasAncestorEpubType(el, typeSet, roleSet, maxDepth) {
+    let cur = el;
+    let depth = 0;
+    const limit = maxDepth || 4;
+    while (cur && depth < limit) {
+      const types = getEpubTypes(cur);
+      for (const t of types) if (typeSet.has(t)) return true;
+      if (roleSet) {
+        const roles = getAriaRoles(cur);
+        for (const r of roles) if (roleSet.has(r)) return true;
+      }
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
+  function isInlineFootnoteRefNode(node) {
+    try {
+      if (!node || node.nodeType !== 3) return false;
+      const raw = String(node.nodeValue || '').trim();
+      if (!raw || raw.length > 16) return false;
+      const el = node.parentElement;
+      if (!el || !el.closest) return false;
+      // 1. 明确的 EPUB 注释引用语义属性/类名（不用 [epub\:type] 选择器，避免 XHTML 抛错）
+      if (hasAncestorEpubType(el, NOTEREF_TYPES, NOTEREF_ROLES, 4)) return true;
+      if (el.closest('.note-ref,.noteref,.footnote-ref,.duokan-footnote')) return true;
+      // 2. 指向内部锚点的链接，且文字本身就是典型注释标号（或包在 <sup> 内）
+      const link = el.closest('a[href]');
+      if (link) {
+        const href = String(link.getAttribute('href') || '').trim();
+        if (href && !/^(https?:|mailto:|javascript:)/i.test(href) && href.includes('#')) {
+          if (FOOTNOTE_REF_TEXT_RE.test(raw)) return true;
+          if (el.closest('sup') && raw.length <= 10) return true;
+        }
+      }
+      // 3. 纯 <sup> 注释标号（如 <sup>[1]</sup>、<sup>①</sup>、<sup>1</sup>）
+      const sup = el.closest('sup');
+      if (sup && FOOTNOTE_REF_TEXT_RE.test(raw)) {
+        // 保护 m²、x²、10³ 这类紧跟在英文字母/数字后的纯裸数字上标，避免误杀公式
+        if (/^\d{1,2}$/.test(raw)) {
+          const prev = sup.previousSibling;
+          const prevText = prev && prev.textContent ? String(prev.textContent) : '';
+          if (/[A-Za-z0-9]$/.test(prevText)) return false;
+        }
+        return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // ===== 借鉴 Readest + foliate-js 的成熟脚注识别与提取逻辑 =====
+  const EPUB_OPS_NS = 'http://www.idpf.org/2007/ops';
+  const NOTEREF_TYPES = new Set(['noteref', 'biblioref', 'glossref', 'annoref']);
+  const NOTEREF_ROLES = new Set(['doc-noteref', 'doc-biblioref', 'doc-glossref']);
+  const FOOTNOTE_TARGET_TYPES = new Set(['footnote', 'endnote', 'rearnote', 'note', 'glossary', 'glossdef']);
+  const FOOTNOTE_TARGET_ROLES = new Set(['doc-footnote', 'doc-endnote', 'doc-rearnote']);
+
+  function getEpubTypes(el) {
+    if (!el || !el.getAttribute) return new Set();
+    const raw = [
+      (el.getAttributeNS && el.getAttributeNS(EPUB_OPS_NS, 'type')) || '',
+      el.getAttribute('epub:type') || '',
+      el.getAttribute('type') || ''
+    ].join(' ').toLowerCase();
+    return new Set(raw.split(/\s+/).filter(Boolean));
+  }
+
+  function getAriaRoles(el) {
+    if (!el || !el.getAttribute) return new Set();
+    return new Set(String(el.getAttribute('role') || '').toLowerCase().split(/\s+/).filter(Boolean));
+  }
+
+  // 照搬 foliate-js isSuper：既认 <sup>，也认 CSS vertical-align: super / 较小字号上标
+  function isSuperElement(el) {
+    if (!el) return false;
+    if (el.closest && el.closest('sup')) return true;
+    if (el.querySelector && el.querySelector('sup')) return true;
+    try {
+      const view = el.ownerDocument && el.ownerDocument.defaultView;
+      if (!view || !view.getComputedStyle) return false;
+      const cs = view.getComputedStyle(el);
+      const va = String(cs.verticalAlign || '').toLowerCase();
+      if (va === 'super' || va === 'top' || va === 'text-top') return true;
+      if (/^[+]?\d+(\.\d+)?(%|px|em|rem)$/.test(va) && parseFloat(va) > 0) return true;
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function isBacklinkAnchor(a) {
+    if (!a) return false;
+    const types = getEpubTypes(a);
+    const roles = getAriaRoles(a);
+    if (types.has('backlink') || roles.has('doc-backlink')) return true;
+    const t = String(a.textContent || '').trim();
+    if (/^[↩↵↑▲◄«←]+$/.test(t) || /^(返回|回到正文|back)$/i.test(t)) return true;
+    // 注释正文区里的回跳锚点（如 <p class="note1"><a id="zhushi1" href="#fhzs1">①</a>... 或 <p class="endnote"><a id="en1-1" href="ch1.htm#nr1-1">1.</a>）
+    const href = String(a.getAttribute('href') || '');
+    const hashId = href.includes('#') ? href.slice(href.indexOf('#') + 1).toLowerCase() : '';
+    if (/^(fhzs|back|ret|ref|nr|noteref|fnref)/.test(hashId)) return true;
+    if (hasAncestorEpubType(a.parentElement, FOOTNOTE_TARGET_TYPES, FOOTNOTE_TARGET_ROLES, 4) ||
+      (a.closest && a.closest('.footnote,.endnote,.note1,.postil'))) {
+      if (a.id || hashId) return true;
+    }
+    return false;
+  }
+
+  let activeFootnoteBackdrop = null;
+  function closeFootnotePopup() {
+    if (activeFootnoteBackdrop) {
+      try { activeFootnoteBackdrop.remove(); } catch (e) { /* ignore */ }
+      activeFootnoteBackdrop = null;
+    }
+  }
+
+  function isExternalNonBookHref(href) {
+    if (!href) return true;
+    if (/^(mailto:|javascript:|tel:)/i.test(href)) return true;
+    if (/^https?:\/\//i.test(href)) {
+      // epub.js 偶尔会把内部相对链接展开成同源 127.0.0.1/localhost URL，只放行真正的外站链接
+      try {
+        const u = new URL(href);
+        if (u.origin !== window.location.origin && !/^(127\.0\.0\.1|localhost)$/i.test(u.hostname)) {
+          return true;
+        }
+      } catch (e) { return true; }
+    }
+    return false;
+  }
+
+  function isFootnoteAnchor(a) {
+    if (!a || !a.getAttribute) return false;
+    if (isBacklinkAnchor(a)) return false;
+    const href = String(a.getAttribute('data-note-href') || a.getAttribute('href') || '').trim();
+    if (!href || isExternalNonBookHref(href) || !href.includes('#')) return false;
+    const hashId = href.slice(href.indexOf('#') + 1);
+    if (!hashId) return false;
+    // 1. 语义属性（兼容 XHTML 命名空间 epub:type 和 ARIA role）
+    const types = getEpubTypes(a);
+    for (const t of types) if (NOTEREF_TYPES.has(t)) return true;
+    const roles = getAriaRoles(a);
+    for (const r of roles) if (NOTEREF_ROLES.has(r)) return true;
+    // 2. 类名（含多看/掌阅/Calibre 常见注释类）
+    const cls = String(a.className || '').toLowerCase();
+    if (/\b(note-ref|noteref|footnote-ref|duokan-footnote|footnote)\b/.test(cls)) return true;
+    // 3. 图片型注释角标（多看/微信读书 EPUB 高频：<a href="#fn1"><img .../></a>）
+    const label = String(a.textContent || '').trim();
+    if (!label && a.querySelector && a.querySelector('img,svg')) return true;
+    // 4. 上标样式（<sup> 或 vertical-align: super）
+    if (isSuperElement(a) && label.length <= 20) return true;
+    // 5. 短注释标号文本或注释风格锚点 ID
+    if (label && label.length <= 16 && FOOTNOTE_REF_TEXT_RE.test(label)) return true;
+    if (FOOTNOTE_HREF_ID_RE.test(hashId) && label.length <= 20) return true;
+    return false;
+  }
+
+  function isRemovableBacklinkInNote(link) {
+    if (!link) return false;
+    const t = String(link.textContent || '').trim();
+    const types = getEpubTypes(link);
+    const roles = getAriaRoles(link);
+    // 多看等 EPUB 会把整段注释正文都包在 <a href="#A_1">注释正文...</a> 里，
+    // 绝不能删掉带实质正文的 <a>，只移除回跳箭头、纯「返回」字样或极短标号回跳。
+    if (!t) return true;
+    if (/^[↩↵↑▲◄«←]+$/.test(t) || /^(返回|回到正文|back)$/i.test(t)) return true;
+    if ((types.has('backlink') || roles.has('doc-backlink')) && t.length <= 12) return true;
+    return false;
+  }
+
+  function cleanFootnoteNodeToText(node) {
+    if (!node) return '';
+    const clone = node.cloneNode(true);
+    if (clone.querySelectorAll) {
+      Array.prototype.forEach.call(clone.querySelectorAll('a'), link => {
+        if (isRemovableBacklinkInNote(link)) link.remove();
+      });
+      // 把块级元素和 <br> 转成明确换行，让多段注释在浮窗里排版清晰
+      Array.prototype.forEach.call(clone.querySelectorAll('br'), br => {
+        br.replaceWith(clone.ownerDocument.createTextNode('\n'));
+      });
+      Array.prototype.forEach.call(clone.querySelectorAll('p,div,li,dd,blockquote'), blk => {
+        blk.appendChild(clone.ownerDocument.createTextNode('\n'));
+      });
+    }
+    return String(clone.textContent || '')
+      .replace(/[ \t\r]+/g, ' ')
+      .replace(/ *\n */g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  // 照搬 foliate-js 目标提取策略：
+  // 1) 语义容器(<aside>/<li>/<p>)直接取；
+  // 2) 空锚点(<a id="fn1"/>)优先取所在单个注释块，若在块外则向后收集紧邻兄弟段落直到下一注释锚点；
+  // 3) 兼容 URL 编码/未编码 ID 与 a[name]。
+  function extractFootnoteTextFromDoc(doc, id) {
+    if (!doc || !id) return '';
+    const candidates = [id];
+    try { const dec = decodeURIComponent(id); if (dec !== id) candidates.push(dec); } catch (e) { /* ignore */ }
+    let target = null;
+    for (const cid of candidates) {
+      try { target = doc.getElementById(cid); } catch (e) { /* ignore */ }
+      if (target) break;
+      try {
+        const esc = cid.replace(/["\\]/g, '\\$&');
+        target = doc.querySelector('[id="' + esc + '"], a[name="' + esc + '"]');
+      } catch (e) { /* ignore */ }
+      if (target) break;
+    }
+    if (!target) return '';
+
+    const isSemanticNoteBlock = el => {
+      if (!el || !el.tagName) return false;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'aside' || tag === 'li' || tag === 'dd') return true;
+      const types = getEpubTypes(el);
+      for (const t of types) if (FOOTNOTE_TARGET_TYPES.has(t)) return true;
+      const roles = getAriaRoles(el);
+      for (const r of roles) if (FOOTNOTE_TARGET_ROLES.has(r)) return true;
+      return false;
+    };
+
+    // 情况 A：目标本身就是有内容的注释块
+    let text = '';
+    const ownText = cleanFootnoteNodeToText(target);
+    if (isSemanticNoteBlock(target) && ownText && ownText.length <= 3000) {
+      return ownText;
+    }
+
+    // 情况 B：目标是空锚点或短标号（<a id="fn1">[1]</a> / <span id="fn1"/>），先尝试向上找单个注释块
+    const isTinyAnchor = !ownText || ownText.length <= 12 || /^(a|span|sup|sub|b|strong|em|i)$/i.test(target.tagName);
+    if (isTinyAnchor && target.closest) {
+      const block = target.closest('aside,li,dd,p,div.footnote,div.note,section.footnote');
+      if (block && block !== doc.body) {
+        const bt = cleanFootnoteNodeToText(block);
+        if (bt && bt.length <= 3000) {
+          // 合并同类的连续续段（例如《制造同意》注释 ② 的连续两个 <p class="note1">，第二段无新注释 id）
+          const parts = [bt];
+          const blkCls = String(block.className || '').trim();
+          let nextEl = block.nextElementSibling;
+          let extra = 0;
+          while (nextEl && extra < 4 && nextEl.tagName === block.tagName) {
+            if (blkCls && String(nextEl.className || '').trim() !== blkCls) break;
+            if (nextEl.id || (nextEl.querySelector && nextEl.querySelector('a[id],a[name],[id]'))) break;
+            const nt = cleanFootnoteNodeToText(nextEl);
+            if (!nt) break;
+            parts.push(nt);
+            extra += 1;
+            nextEl = nextEl.nextElementSibling;
+          }
+          text = parts.join('\n');
+        }
+      }
+    } else if (ownText && ownText.length <= 3000) {
+      text = ownText;
+    }
+
+    // 情况 C：向上仍没拿到实质内容（如 <a id="fn1"></a><p>注释正文</p> 或 <h4>[1]</h4><p>注释正文</p>），
+    // 向后收集紧邻的兄弟节点直到遇到下一个注释锚点/标题/分隔线
+    if (!text || text.length <= 8) {
+      const parts = [];
+      if (ownText && !FOOTNOTE_REF_TEXT_RE.test(ownText)) parts.push(ownText);
+      let sib = target.nextSibling;
+      // 若 target 在一个只含它自己的小标签(如 <h3>/<p> 标号行)里，从该父块的下一个兄弟开始收集
+      if (!sib && target.parentElement && target.parentElement !== doc.body) {
+        const pOwn = cleanFootnoteNodeToText(target.parentElement);
+        if (!pOwn || pOwn.length <= 12) sib = target.parentElement.nextSibling;
+      }
+      let steps = 0;
+      while (sib && steps < 12) {
+        steps += 1;
+        if (sib.nodeType === 1) {
+          const tag = sib.tagName.toLowerCase();
+          if (/^(hr|h1|h2|h3|h4|h5|h6|section|nav)$/.test(tag)) break;
+          // 遇到下一个带独立注释 ID 的元素时停止，避免把下一条注释一起吃进来
+          if (sib.id && sib.id !== id && FOOTNOTE_HREF_ID_RE.test(sib.id)) break;
+          if (sib.querySelector && sib.querySelector('[id]') && parts.length > 0) {
+            const innerId = sib.querySelector('[id]').id || '';
+            if (innerId && innerId !== id && FOOTNOTE_HREF_ID_RE.test(innerId)) break;
+          }
+          const st = cleanFootnoteNodeToText(sib);
+          if (st) parts.push(st);
+          // 拿到一个完整 <p>/<div>/<li> 后，如果后面不是连续无 id 的普通续段就收手
+          if (/^(p|li|dd|aside|div)$/.test(tag) && parts.join('\n').length >= 12) {
+            const nextEl = sib.nextElementSibling;
+            if (!nextEl || nextEl.id || (nextEl.querySelector && nextEl.querySelector('a[id],a[name],[id]'))) break;
+          }
+        } else if (sib.nodeType === 3) {
+          const st = String(sib.nodeValue || '').trim();
+          if (st) parts.push(st);
+        }
+        sib = sib.nextSibling;
+      }
+      text = parts.join('\n').trim();
+    }
+
+    if (!text || text.length > 3000) return '';
+    return text;
+  }
+
+  function showFootnotePopup(opts) {
+    closeFootnotePopup();
+    const text = String((opts && opts.text) || '').trim();
+    if (!text) return false;
+    const label = String((opts && opts.label) || '').trim();
+    const isPhone = window.innerWidth <= 760;
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rd-fn-backdrop' + (isPhone ? ' is-phone' : '');
+
+    const card = document.createElement('div');
+    card.className = 'rd-fn-popup';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', '注释');
+
+    const head = document.createElement('div');
+    head.className = 'rd-fn-head';
+    const title = document.createElement('span');
+    title.className = 'rd-fn-title';
+    title.textContent = label ? ('注释 ' + label) : '注释';
+    head.appendChild(title);
+
+    const actions = document.createElement('div');
+    actions.className = 'rd-fn-actions';
+
+    // 注释字号：本地记忆，A−/A+ 每档 2px（12~24），浮窗尺寸随字号小幅联动。
+    const FS_KEY = 'reader.fnSize';
+    let fnSize = 14;
+    try {
+      const saved = parseInt(localStorage.getItem(FS_KEY), 10);
+      if (Number.isFinite(saved) && saved >= 12 && saved <= 24) fnSize = saved;
+    } catch (e) { /* 无 localStorage 时用默认 14px */ }
+
+    const sizeGroup = document.createElement('div');
+    sizeGroup.className = 'rd-fn-size';
+    const fsDown = document.createElement('button');
+    fsDown.type = 'button';
+    fsDown.className = 'rd-fn-fs-btn';
+    fsDown.textContent = 'A−';
+    fsDown.title = '缩小注释字号';
+    const fsUp = document.createElement('button');
+    fsUp.type = 'button';
+    fsUp.className = 'rd-fn-fs-btn';
+    fsUp.textContent = 'A+';
+    fsUp.title = '放大注释字号';
+    sizeGroup.appendChild(fsDown);
+    sizeGroup.appendChild(fsUp);
+    actions.appendChild(sizeGroup);
+
+    if (opts && typeof opts.onJump === 'function') {
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'rd-fn-btn';
+      jumpBtn.textContent = '跳到注释处';
+      jumpBtn.addEventListener('click', () => {
+        closeFootnotePopup();
+        try { opts.onJump(); } catch (e) { /* ignore */ }
+      });
+      actions.appendChild(jumpBtn);
+    }
+    head.appendChild(actions);
+
+    const body = document.createElement('div');
+    body.className = 'rd-fn-body';
+    body.textContent = text;
+
+    card.appendChild(head);
+    card.appendChild(body);
+    backdrop.appendChild(card);
+
+    backdrop.addEventListener('click', e => {
+      if (e.target === backdrop) closeFootnotePopup();
+    });
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        closeFootnotePopup();
+        document.removeEventListener('keydown', onKey);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(backdrop);
+    activeFootnoteBackdrop = backdrop;
+
+    // 字号→浮窗尺寸联动：宽度与字号同比（380px@14px），保持每行字数基本不变；
+    // 窄屏由 CSS 的 min(100vw-28px) 兜底（此时只能大致保持）。高度随字号放大但封顶 72vh。
+    // 用 CSS 变量交给样式层，避免内联样式写死破坏手机端覆盖。
+    const applyFnSize = () => {
+      const w = Math.round(380 * fnSize / 14);
+      const h = Math.min(72, Math.round(46 * fnSize / 14));
+      card.style.setProperty('--fn-w', w + 'px');
+      card.style.setProperty('--fn-h', h + 'vh');
+      body.style.fontSize = fnSize + 'px';
+    };
+    const reposition = () => {
+      if (isPhone || !opts || !opts.rect) return;
+      const r = opts.rect;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const cardRect = card.getBoundingClientRect();
+      const cw = cardRect.width || 360;
+      const ch = cardRect.height || 160;
+      let left = r.left + r.width / 2 - cw / 2;
+      left = Math.max(14, Math.min(vw - cw - 14, left));
+      let top = r.top - ch - 10;
+      if (top < 14) top = Math.min(vh - ch - 14, r.bottom + 10);
+      card.style.left = Math.round(left) + 'px';
+      card.style.top = Math.round(Math.max(14, top)) + 'px';
+    };
+    const changeSize = d => {
+      const next = Math.max(12, Math.min(24, fnSize + d));
+      if (next === fnSize) return;
+      fnSize = next;
+      try { localStorage.setItem(FS_KEY, String(fnSize)); } catch (e) { /* ignore */ }
+      applyFnSize();
+      // 尺寸变了要重新贴角标定位，否则气泡仍停在旧位置。
+      reposition();
+    };
+    fsDown.addEventListener('click', () => changeSize(-2));
+    fsUp.addEventListener('click', () => changeSize(2));
+    applyFnSize();
+    reposition();
+    return true;
+  }
+
   // 把「孤立的极短符号节点」并入相邻文字节点，避免它单独成一个朗读单元。
   // 典型例子：EPUB 里 "A<sup>+</sup>" 的 "+" 是独立文本节点，逐节点切分时会
   // 单独成句——顺序虽对，但这一句只有 "+"：TTS 分开读、语气割裂，预合成清单里
@@ -446,6 +885,194 @@
     return kept;
   }
 
+  // 按块级边界收集同一段落/块内的连续文本节点组：
+  // 块内换字体/斜体/加粗/链接等内联标签（<span>/<em>/<i>/<b>/<a>）不再把一句话
+  // 拆成多个独立朗读单元，行内脚注角标也会被自然跳过而不断开前后正文；
+  // 不同段落、标题、<br>、列表项之间仍严格分界，绝不把标题粘进正文。
+  const BLOCK_SPLIT_TAGS = new Set([
+    'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'CAPTION', 'DD', 'DETAILS',
+    'DIALOG', 'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER',
+    'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HGROUP', 'HR', 'LI',
+    'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'TBODY', 'TD', 'TFOOT',
+    'TH', 'THEAD', 'TR', 'UL'
+  ]);
+  const SKIP_WALK_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'MATH', 'TEMPLATE']);
+
+  function collectTextGroups(root) {
+    const groups = [];
+    if (!root) return groups;
+    let cur = [];
+    const flush = () => {
+      if (!cur.length) return;
+      const joined = cur.map(n => n.nodeValue || '').join('');
+      if (joined.trim()) groups.push(cur);
+      cur = [];
+    };
+    const walk = node => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        if (!node.nodeValue) return;
+        const parent = node.parentElement;
+        if (!parent || SKIP_WALK_TAGS.has(String(parent.tagName || '').toUpperCase())) return;
+        if (isInlineFootnoteRefNode(node)) return;
+        cur.push(node);
+        return;
+      }
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || '').toUpperCase();
+        if (SKIP_WALK_TAGS.has(tag)) return;
+        const isBlock = BLOCK_SPLIT_TAGS.has(tag);
+        if (isBlock) flush();
+        let child = node.firstChild;
+        while (child) {
+          const next = child.nextSibling;
+          walk(child);
+          child = next;
+        }
+        if (isBlock) flush();
+      }
+    };
+    walk(root);
+    flush();
+    return groups;
+  }
+
+  // 把整组切分出的 sentences 精确对齐回原拼接字符串 joined 中的 [start, end) 偏移。
+  // 兼容空白压缩与连续省略号归一（…… → …），确保跨内联标签包裹 .tts-unit 不丢字不错位。
+  function alignSentencesToJoined(joined, sentences) {
+    const spans = [];
+    const n = joined.length;
+    let p = 0;
+    for (let si = 0; si < sentences.length; si++) {
+      const s = String(sentences[si] || '');
+      while (p < n && /\s/.test(joined[p])) p++;
+      const start = p;
+      for (let i = 0; i < s.length && p < n; i++) {
+        const ch = s[i];
+        if (/\s/.test(ch)) {
+          while (p < n && /\s/.test(joined[p])) p++;
+        } else if (ch === '…') {
+          if (joined[p] === '…') {
+            while (p < n && joined[p] === '…') p++;
+          } else {
+            const idx = joined.indexOf('…', p);
+            if (idx >= 0 && idx - p <= 16) {
+              p = idx;
+              while (p < n && joined[p] === '…') p++;
+            }
+          }
+        } else if (joined[p] === ch) {
+          p++;
+        } else {
+          const idx = joined.indexOf(ch, p);
+          if (idx >= 0 && idx - p <= 16) p = idx + 1;
+        }
+      }
+      spans.push({ start, end: p });
+    }
+    return spans;
+  }
+
+  // 把同一块内的连续 TextNode 组按整组切句，并把每个句子映射回各自原 TextNode，
+  // 保留所有内联标签（字体/斜体/加粗/颜色/链接）不变；跨标签的同一句共享同一个 data-tts。
+  function wrapTextGroupWithUnits(doc, groupNodes, units, chapter, preserveLinkColor) {
+    if (!groupNodes || !groupNodes.length) return;
+    const rawParts = groupNodes.map(n => String(n.nodeValue || ''));
+    const rawJoined = rawParts.join('');
+    if (!rawJoined.trim()) return;
+    const sentences = splitSentences(rawJoined);
+    if (!sentences.length) return;
+    const dispParts = rawParts.map(t => simplifyText(t));
+    const dispJoined = dispParts.join('');
+    const spans = alignSentencesToJoined(dispJoined, sentences);
+    const unitStart = units.length;
+    const unitIndices = [];
+    sentences.forEach((sentence, si) => {
+      const idx = units.length;
+      unitIndices.push(idx);
+      units.push({
+        text: sentence,
+        rawText: sentences.raw && sentences.raw[si],
+        index: idx,
+        chapter: chapter
+      });
+    });
+    tagLegacyUnits(units.slice(unitStart), rawJoined);
+
+    let offset = 0;
+    for (let ni = 0; ni < groupNodes.length; ni++) {
+      const node = groupNodes[ni];
+      const text = dispParts[ni];
+      const nodeStart = offset;
+      const nodeEnd = offset + text.length;
+      offset = nodeEnd;
+      if (!text || !node.parentNode) continue;
+
+      const parent = node.parentNode;
+      const inLink = preserveLinkColor && parent && parent.closest && parent.closest('a');
+      const frag = doc.createDocumentFragment();
+      let cursor = nodeStart;
+      let wrappedAny = false;
+
+      for (let si = 0; si < spans.length; si++) {
+        const sp = spans[si];
+        if (sp.end <= nodeStart) continue;
+        if (sp.start >= nodeEnd) break;
+        const segStart = Math.max(nodeStart, sp.start);
+        const segEnd = Math.min(nodeEnd, sp.end);
+        if (segStart > cursor) {
+          frag.appendChild(doc.createTextNode(text.slice(cursor - nodeStart, segStart - nodeStart)));
+        }
+        if (segEnd > segStart) {
+          const pieceText = text.slice(segStart - nodeStart, segEnd - nodeStart);
+          const span = doc.createElement('span');
+          span.className = 'tts-unit';
+          span.setAttribute('data-tts', String(unitIndices[si]));
+          span.textContent = pieceText;
+          if (inLink) span.style.setProperty('color', 'inherit', 'important');
+          frag.appendChild(span);
+          wrappedAny = true;
+        }
+        cursor = Math.max(cursor, segEnd);
+      }
+      if (cursor < nodeEnd) {
+        frag.appendChild(doc.createTextNode(text.slice(cursor - nodeStart)));
+      }
+      if (wrappedAny) {
+        parent.replaceChild(frag, node);
+      } else if (text !== rawParts[ni]) {
+        node.nodeValue = text;
+      }
+    }
+  }
+
+  // 获取同一 data-tts 序号的所有 DOM 碎片（跨内联字体/斜体标签时同一句会有多个碎片）。
+  function getUnitElements(root, idx) {
+    if (!root || idx == null || !root.querySelectorAll) return [];
+    return Array.prototype.slice.call(root.querySelectorAll('.tts-unit[data-tts="' + idx + '"]'));
+  }
+
+  // 读取某个 data-tts 序号的完整句子文本（自动拼接同号多碎片）。
+  function getUnitText(root, idx) {
+    const els = getUnitElements(root, idx);
+    if (!els.length) return '';
+    let out = '';
+    for (let i = 0; i < els.length; i++) out += (els[i].textContent || '');
+    return out;
+  }
+
+  // 给某个句子元素及其所有同号碎片统一添加或移除 class（如 active / read / pb-done）。
+  function setUnitClass(root, el, cls, on) {
+    if (!el) return;
+    const id = el.getAttribute && el.getAttribute('data-tts');
+    const els = (root && id != null) ? getUnitElements(root, id) : [el];
+    const list = els.length ? els : [el];
+    for (let i = 0; i < list.length; i++) {
+      if (on) list[i].classList.add(cls);
+      else list[i].classList.remove(cls);
+    }
+  }
+
   // 在当前选区中定位对应的朗读单元（data-tts 序号），供“从选中处朗读”使用。
   function findSelectionUnit(doc) {
     const view = doc && doc.defaultView ? doc.defaultView : window;
@@ -460,7 +1087,8 @@
     if (!Number.isFinite(index)) return null;
     let rect = null;
     try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch (e) { /* ignore */ }
-    return { index, rect, view, text: (unit.textContent || '').trim() };
+    const fullText = (doc ? getUnitText(doc, index) : (unit.textContent || '')).trim();
+    return { index, rect, view, text: fullText };
   }
 
   // 按设置把繁体文本转成简体。所有文本派生路径（显示、朗读单元、legacy 匹配、
@@ -498,49 +1126,69 @@
     if (!source) return [];
     // 连续的省略号算一个标点，避免被切成多句
     source = source.replace(/…{2,}/g, '…');
-    const parts = source.match(/[^。！？!?；;…]+[。！？!?；;…]+|[^。！？!?；;…]+$/g) || [source];
+    // 仅在真正的句末强标点处断句（不再在省略号「…」处强拆，避免句中停顿被拦腰截断），
+    // 并把紧随句末标点的闭合引号/括号吸附到句尾，避免引号被甩到下一句开头。
+    const parts = source.match(/[^。！？!?；;]+[。！？!?；;]+[”’」』》）】"'\u201d\u2019]*|[^。！？!?；;]+$/g) || [source];
     // 有些书标点用得不准：一整段只有逗号却没有句号，朗读会拖得很长。
-    // 对这种「强标点切完后仍然很长」的段落，再在逗号/顿号处补断点。
-    const coreLength = s => s.replace(/[。！？!?；;…\s]/g, '').length;
-    const COMMA_SPLIT_MIN = 36;   // 超过这个长度才考虑按逗号断
-    const COMMA_PIECE_MIN = 12;   // 逗号切出的片段太短就攒着，避免碎句
+    // 仅对「确实很长」的句段在逗号处温和补断点（绝不在顿号「、」处断）。
+    const coreLength = s => s.replace(/[。！？!?；;…，,、：:""''“”‘’「」『』《》（）()【】\[\]\s]/g, '').length;
+    const COMMA_SPLIT_MIN = 75;   // 超过 75 字才考虑按逗号拆
+    const COMMA_PIECE_MIN = 28;   // 逗号切出的每片尽量不少于 28 字
+    const MIN_SENTENCE = 18;      // 短句尽量合并到至少 18 字，避免碎句频繁断开停顿
+    const MAX_MERGE_LEN = 88;     // 合并短句时的字数上限，防止拼出过长句影响合成
     const pieces = [];
     parts.map(p => p.trim()).filter(Boolean).forEach(part => {
       if (coreLength(part) < COMMA_SPLIT_MIN) { pieces.push(part); return; }
-      const subs = part.match(/[^，,、]+[，,、]?|[^，,、]+$/g) || [part];
+      const subs = part.match(/[^，,]+[，,]+[”’」』》）】"'\u201d\u2019]*|[^，,]+$/g) || [part];
       let buf = '';
+      const localPieces = [];
       subs.forEach(sub => {
         buf += sub;
         if (coreLength(buf) >= COMMA_PIECE_MIN) {
-          pieces.push(buf.trim());
+          localPieces.push(buf.trim());
           buf = '';
         }
       });
-      if (buf.trim()) pieces.push(buf.trim());
+      if (buf.trim()) {
+        if (localPieces.length && coreLength(buf) < MIN_SENTENCE) {
+          localPieces[localPieces.length - 1] += buf.trim();
+        } else {
+          localPieces.push(buf.trim());
+        }
+      }
+      localPieces.forEach(p => pieces.push(p));
     });
-    // 合并过短片段，避免"嗯。""好的。"这类碎句逐句合成导致语气生硬
+    // 合并过短片段，让朗读时一句话尽量长一点、语气更连贯
     const result = [];
     let buffer = '';
     pieces.forEach(piece => {
-      if (coreLength(piece) >= 8) {
-        // 长句独立成句；之前攒下的短句单独成句或并入上一句
+      const pLen = coreLength(piece);
+      if (pLen >= MIN_SENTENCE) {
         if (buffer) {
-          if (result.length) result[result.length - 1] += buffer;
-          else result.push(buffer);
+          if (result.length && coreLength(result[result.length - 1]) + coreLength(buffer) <= MAX_MERGE_LEN) {
+            result[result.length - 1] += buffer;
+          } else if (coreLength(buffer) + pLen <= MAX_MERGE_LEN) {
+            piece = buffer + piece;
+          } else {
+            result.push(buffer);
+          }
           buffer = '';
         }
         result.push(piece);
       } else {
         buffer += piece;
-        if (coreLength(buffer) >= 8) {
+        if (coreLength(buffer) >= MIN_SENTENCE) {
           result.push(buffer);
           buffer = '';
         }
       }
     });
     if (buffer) {
-      if (result.length) result[result.length - 1] += buffer;
-      else result.push(buffer);
+      if (result.length && coreLength(result[result.length - 1]) + coreLength(buffer) <= MAX_MERGE_LEN + 20) {
+        result[result.length - 1] += buffer;
+      } else {
+        result.push(buffer);
+      }
     }
     return result;
   }
@@ -599,11 +1247,18 @@
     const groupId = 'lg' + legacyGroupSeq;
     acc = 0;
     units.forEach(u => {
-      acc += core(u.text).length;
+      const uCore = core(u.text);
+      acc += uCore.length;
       let j = 0;
       while (j < legacyEnds.length - 1 && acc > legacyEnds[j]) j += 1;
-      u.legacyText = legacy[j];
-      u.legacyGroup = groupId + '-' + j;
+      const cand = legacy[j];
+      const candCore = core(cand);
+      // 只有旧整句真正完整包含当前句（长度不少于当前句）时才挂 legacyText；
+      // 新规则把多个旧短句合并成长句时，legacy[j] 只是末尾那一点点，绝不能拿它冒充整句！
+      if (cand && candCore.length >= uCore.length && candCore.indexOf(uCore) >= 0) {
+        u.legacyText = cand;
+        u.legacyGroup = groupId + '-' + j;
+      }
     });
   }
 
@@ -652,6 +1307,41 @@
   // 开头几句的文档坐标还小于 aim，滚动被夹在 0，句子只能贴视口顶部、每句爬一个行高。
   // 给滚动容器顶部补一段空白，第一句就能落到 aim，整章从第一句起固定在起读线。
   // 只在朗读期间存在：停止/暂停/换章/切模式时清零，正文回到真实高度，滚轮全程原生。
+  let headSession = null;
+  function beginFollowHead(ctx) {
+    const { owner, scroller, s } = ctx;
+    if (!owner || !scroller || !s.client || headSession) return 0;
+    const height = Math.round(s.client * 0.75);
+    const session = headSession = { owner, scroller };
+    const events = scroller === scroller.ownerDocument.scrollingElement ? scroller.ownerDocument : scroller;
+    let timer = null;
+    function cancel() {
+      clearTimeout(timer);
+      timer = null;
+    }
+    session.dispose = () => {
+      cancel();
+      events.removeEventListener('scroll', check);
+    };
+    function check() {
+      if (session.retired) return;
+      if (scroller.scrollTop < height) return cancel();
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        const top = scroller.scrollTop;
+        if (top < height) return cancel();
+        session.dispose();
+        session.retired = true;
+        window.readerFollowHead(0);
+        scroller.scrollTop = top - height;
+        if (Number.isFinite(owner._followDocTop)) owner._followDocTop -= height;
+      }, 2000);
+    }
+    session.check = check;
+    ctx.setHead(height);
+    events.addEventListener('scroll', check, { passive: true });
+    return height;
+  }
   window.__readerFollowHead = 0;
   window.readerFollowHead = function (px) {
     const v = Math.max(0, Math.round(px || 0));
@@ -668,8 +1358,16 @@
   };
   // 朗读结束/换章/切模式时统一撤掉顶部留白与底部大框，正文回到真实高度。
   window.readerFollowReset = function () {
+    const active = headSession && !headSession.retired ? headSession : null;
+    const top = active && active.scroller.scrollTop - window.__readerFollowHead;
+    if (headSession) headSession.dispose();
+    headSession = null;
     if (window.readerFollowLift) window.readerFollowLift(0);
     if (window.readerFollowHead) window.readerFollowHead(0);
+    if (active) {
+      active.owner._followDocTop = null;
+      active.scroller.scrollTop = Math.max(0, top);
+    }
     window.__readerHeadAim = null; // 基线一并清掉，下次起读才会重新撑开顶部留白
   };
   // 点另一句起读：下一次 highlight 用它把新句当前屏幕位置立为新基准，不拉到旧句位置。一次性。
@@ -854,32 +1552,22 @@
     return units;
   }
 
-  // 从 DOM 逐个文本节点生成朗读单元。关键：不能用 textContent 把整章拼成
-  // 一个字符串——那样「10.小节标题」这类短标题会和后面正文连成一句，
-  // 预合成清单里就出现「标题+整段正文」的合并条目，朗读时正文句与小标题
-  // 都命中同一条音频，整段被读两遍。按文本节点切分与正文渲染 prepareUnits
-  // 完全一致，标题自带边界，不会粘连。
+  // 从 DOM 按块级分组生成朗读单元：同一段落内的换字体/斜体/链接等内联标签
+  // 拼成完整文本再切句，不再因局部换字体把一句话切碎；不同段落与标题仍严格分界，
+  // 与正文渲染 prepareContent/prepareUnits 共用 collectTextGroups，序列严格一致。
   function unitsFromDoc(doc, chapter) {
     const units = [];
-    if (!doc || !doc.body || !doc.createTreeWalker) return units;
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-        const parent = node.parentElement;
-        if (!parent || /^(script|style)$/i.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-    mergeIsolatedSymbols(nodes).forEach(node => {
+    if (!doc || !doc.body) return units;
+    collectTextGroups(doc.body).forEach(group => {
+      const rawJoined = group.map(n => String(n.nodeValue || '')).join('');
+      if (!rawJoined.trim()) return;
       const start = units.length;
-      const sentences = splitSentences(node.nodeValue);
+      const sentences = splitSentences(rawJoined);
       sentences.forEach((sentence, si) => {
         units.push({ text: sentence, rawText: sentences.raw && sentences.raw[si],
           index: units.length, localIndex: units.length, chapter: chapter });
       });
-      tagLegacyUnits(units.slice(start), node.nodeValue);
+      tagLegacyUnits(units.slice(start), rawJoined);
     });
     return units;
   }
@@ -913,6 +1601,7 @@
   // active，异步高亮或 iframe 重建时又可能没及时套回来，看着像句子还没读完蓝色就没了。
   // 重绘后按文本重套即可恢复，不依赖易错位的章内索引。
   let activeSpeechText = '';
+  let activeSpeechIndex = -1;
   function clearHighlights(root) {
     if (!root) return;
     root.querySelectorAll('.tts-unit.active').forEach(el => el.classList.remove('active'));
@@ -920,8 +1609,8 @@
   // 在一个（可能是新建的）根节点里把当前朗读句重新标蓝。
   function restoreActiveHighlight(root) {
     if (!root || !activeSpeechText) return;
-    const el = findUnitByText(root, -1, activeSpeechText);
-    if (el) el.classList.add('active');
+    const el = findUnitByText(root, activeSpeechIndex >= 0 ? activeSpeechIndex : null, activeSpeechText);
+    if (el) setUnitClass(root, el, 'active', true);
   }
 
   // 朗读队列的文本可能来自未转简体的原始文档（next 章预取），而正文 DOM 在
@@ -930,7 +1619,30 @@
   // 人名中间的点可能是 ·、•、・ 等不同写法，朗读队列和正文一旦写法不同，
   // 同一句会被判成两句，蓝色先跳到前面一句再跳回来，看着像闪一下。
   const canonFind = s => canonForMatch(String(s == null ? '' : s).replace(/\s+/g, ' ').trim())
-    .replace(/[·•・‧⋅]/g, '·').replace(/[‐-―]/g, '-');
+    // 合并对白时切句器去掉了脚注附近的换行，页面仍保留。只统一定位文本。
+    .replace(/\s+([。！？；，：”’」』])/g, '$1').replace(/([。！？；，：”’」』])\s+/g, '$1')
+    .replace(/…{2,}/g, '…').replace(/[·•・‧⋅]/g, '·').replace(/[‐-―]/g, '-');
+
+  // 按 data-tts 分组聚合正文句子（跨内联标签的一句会有多个同号碎片 span）。
+  function groupDomUnits(root) {
+    const raw = root.querySelectorAll('.tts-unit[data-tts]');
+    const order = [];
+    const byId = new Map();
+    for (let i = 0; i < raw.length; i++) {
+      const el = raw[i];
+      const id = el.getAttribute('data-tts');
+      let g = byId.get(id);
+      if (!g) {
+        g = { id, first: el, els: [el], text: el.textContent || '' };
+        byId.set(id, g);
+        order.push(g);
+      } else {
+        g.els.push(el);
+        g.text += (el.textContent || '');
+      }
+    }
+    return { order, byId };
+  }
 
   // 为当前正文根节点建一次「文本 → 句子元素」索引，供 applyStoredReadMarks
   // 恢复几百上千条已读时复用。原来每条已读都把整页句子扫一遍找文本，
@@ -938,11 +1650,13 @@
   // 建一次索引后每条已读 O(1) 命中。索引只活一次重绘，不跨文档缓存，
   // 简繁切换/翻页换了 DOM 就失效重建，不会标到旧句子上。
   function buildFindIndex(root) {
-    const all = Array.prototype.slice.call(root.querySelectorAll('.tts-unit[data-tts]'));
-    const canonOf = new Array(all.length);
+    const { order } = groupDomUnits(root);
+    const all = new Array(order.length);
+    const canonOf = new Array(order.length);
     const byText = new Map();
-    for (let i = 0; i < all.length; i++) {
-      const k = canonFind(all[i].textContent);
+    for (let i = 0; i < order.length; i++) {
+      all[i] = order[i].first;
+      const k = canonFind(order[i].text);
       canonOf[i] = k;
       if (k && !byText.has(k)) byText.set(k, []);
       if (k) byText.get(k).push(i);
@@ -957,69 +1671,80 @@
   // （朗读单句等高亮等低频路径仍走原样，避免为一条记录付建索引的代价）。
   function findUnitByText(root, index, text, idx) {
     if (!root) return null;
+    // 明确传入负数（如 globalToLocalIndex 判出不在当前 spine 页）直接返回 null，绝不误匹配当前页的重复句
+    if (typeof index === 'number' && Number.isFinite(index) && index < 0) return null;
+    const hasRef = typeof index === 'number' && Number.isFinite(index) && index >= 0;
+    const ref = hasRef ? index : 0;
     const canon = canonFind;
     const target = canon(text);
     if (idx && idx.root === root) {
       const all = idx.all, canonOf = idx.canonOf, byText = idx.byText;
-      // 关键：没有文本可核对时，绝不裸用这个索引命中，宁可不标也不误标。
-      const byIndex = all[index];
-      if (byIndex && (!target || canonOf[index] === target)) return byIndex;
+      const byIndex = hasRef ? all[ref] : null;
+      if (byIndex && (!target || canonOf[ref] === target)) return byIndex;
       if (target) {
-        const lo = Math.max(0, index - 3), hi = Math.min(all.length, index + 4);
+        const lo = Math.max(0, ref - 3), hi = Math.min(all.length, ref + 4);
+        let nearBest = null, nearDist = Infinity;
         for (let i = lo; i < hi; i++) {
-          if (canonOf[i] === target) return all[i];
+          if (canonOf[i] === target) {
+            const dist = Math.abs(i - ref);
+            if (dist < nearDist) { nearBest = all[i]; nearDist = dist; }
+          }
         }
+        if (nearBest) return nearBest;
         // 全局精确匹配；重复文本时选离当前索引最近的
         const hits = byText.get(target);
         if (hits && hits.length) {
           let best = null, bestDist = Infinity;
           for (let k = 0; k < hits.length; k++) {
-            const dist = Math.abs(hits[k] - index);
+            const dist = Math.abs(hits[k] - ref);
             if (dist < bestDist) { best = all[hits[k]]; bestDist = dist; }
           }
           if (best) return best;
         }
-        // 包含关系只作 PDF 文字层被切碎时的兜底，且限定在索引邻域
+        // 包含关系只作 PDF 文字层被切碎时的兜底，且限定在索引邻域并取最近
+        let subBest = null, subDist = Infinity;
         for (let i = lo; i < hi; i++) {
           const t = canonOf[i];
-          if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) return all[i];
+          if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) {
+            const dist = Math.abs(i - ref);
+            if (dist < subDist) { subBest = all[i]; subDist = dist; }
+          }
         }
-        return null;
+        return subBest;
       }
       return byIndex || null;
     }
-    const all = root.querySelectorAll('.tts-unit[data-tts]');
-    // 关键：EPUB 一章跨多个 spine 文件时，朗读队列用「整章序号」，而正文 DOM 的
-    // data-tts 是「当前页内序号」。两者数字常常重叠却指向完全不同的句子。旧代码
-    // 在文本匹配失败后无条件 return byIndex（拿整章序号查页内 data-tts），于是
-    // 读到后面时，前面同序号的句子被误标成已读——用户看到「没读的地方冒黄标」。
-    // now：没有文本可核对时，绝不裸用这个索引命中，宁可不标也不误标。
-    const byIndex = root.querySelector('.tts-unit[data-tts="' + index + '"]');
-    if (byIndex && (!target || canon(byIndex.textContent) === target)) return byIndex;
+    const { order, byId } = groupDomUnits(root);
+    const byIndexGroup = hasRef ? byId.get(String(ref)) : null;
+    const byIndex = byIndexGroup ? byIndexGroup.first : null;
+    if (byIndexGroup && (!target || canon(byIndexGroup.text) === target)) return byIndex;
     if (target) {
-      // 先在当前索引附近找，轻微错位时只在邻近几句里纠正，不整本乱跳
-      const lo = Math.max(0, index - 3), hi = Math.min(all.length, index + 4);
+      const lo = Math.max(0, ref - 3), hi = Math.min(order.length, ref + 4);
+      let nearBest = null, nearDist = Infinity;
       for (let i = lo; i < hi; i++) {
-        if (canon(all[i].textContent) === target) return all[i];
+        if (canon(order[i].text) === target) {
+          const dist = Math.abs(i - ref);
+          if (dist < nearDist) { nearBest = order[i].first; nearDist = dist; }
+        }
       }
-      // 再全局精确匹配；重复文本时选离当前索引最近的
+      if (nearBest) return nearBest;
       let best = null, bestDist = Infinity;
-      for (let i = 0; i < all.length; i++) {
-        if (canon(all[i].textContent) === target) {
-          const dist = Math.abs(i - index);
-          if (dist < bestDist) { best = all[i]; bestDist = dist; }
+      for (let i = 0; i < order.length; i++) {
+        if (canon(order[i].text) === target) {
+          const dist = Math.abs(i - ref);
+          if (dist < bestDist) { best = order[i].first; bestDist = dist; }
         }
       }
       if (best) return best;
-      // 包含关系只作 PDF 文字层被切碎时的兜底，且限定在索引邻域：
-      // 全局包含匹配会让短句命中前面那句，高亮闪一下。
+      let subBest = null, subDist = Infinity;
       for (let i = lo; i < hi; i++) {
-        const t = canon(all[i].textContent);
-        if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) return all[i];
+        const t = canon(order[i].text);
+        if (t && (t.indexOf(target) >= 0 || target.indexOf(t) >= 0)) {
+          const dist = Math.abs(i - ref);
+          if (dist < subDist) { subBest = order[i].first; subDist = dist; }
+        }
       }
-      // 有目标文本却一句都没匹配上：说明这一句不在当前页（整章序号 ≠ 页内序号）。
-      // 此时 byIndex 是同号但不同文的句子，绝不能标。让调用方跳过，等翻到它所在页再标。
-      return null;
+      return subBest;
     }
     return byIndex;
   }
@@ -1032,6 +1757,8 @@
     const t = normPb(text);
     if (!t) return false;
     if (prebuiltDoneTexts.indexOf(t) >= 0) return true;
+    // 兼容旧分句：新长句由旧预合成清单里连续几条短音频拼合覆盖时也算已有音频
+    if (window.Prebuilt && Prebuilt.canMatchText && Prebuilt.canMatchText(t)) return true;
     // 与 applyPrebuiltDone 同一个包含兜底，覆盖清单把标题拼在正文前面的老格式。
     if (prebuiltDoneTexts.length < 600) {
       for (let i = 0; i < prebuiltDoneTexts.length; i++) {
@@ -1042,17 +1769,18 @@
     return false;
   }
   function markUnitRead(root, index, text, idx) {
-    if (!root || index < 0) return;
+    if (!root || index < 0) return false;
     // 读完的句子变纯黄：清掉它自己的蓝色，不再全局清蓝，
     // 避免把正在读的下一句的蓝色一起抹掉导致蓝点留在上一句。
     const el = findUnitByText(root, index, text, idx);
-    if (!el) return;
+    if (!el) return false;
     // 已读黄标只看「这句读没读过」，不依赖预合成清单。
     // 以前这里要求「有下划线才划黄」，但整本书预合成清单是异步加载的：
     // 朗读时清单还没回来 → 黄标正常画出；换句时清单加载完 → 重绘发现这句
     // 不在清单里就把黄标抹掉，表现为「标完过一会/读下一句就消失」。
     // 音频有没有预合成是「能否点读」的事（app.js 点句门槛），跟是否已读无关。
-    el.classList.add('read');
+    setUnitClass(root, el, 'read', true);
+    return true;
     // 蓝色当前句保留到下一句 onStart 真正高亮时再换走：
     // 一句读完到下一句开始之间有间隔，提前清蓝会看着像还没读完就没了。
     // activeSpeechText 也继续留着，重绘时才能把这句蓝恢复回来。
@@ -1063,8 +1791,9 @@
   let prebuiltDoneTexts = [];
   function normPb(s) {
     // 与 findUnitByText 一致：预合成清单可能是繁体原文，正文在「转简体」下是简体，
-    // 不归一化就会整批匹配失败，切繁简后预合成下划线全丢。
-    return canonForMatch(String(s == null ? '' : s).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim());
+    // 不归一化就会整批匹配失败，切繁简后预合成下划线全丢。同时统一连续省略号。
+    return canonForMatch(String(s == null ? '' : s).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim())
+      .replace(/…{2,}/g, '…');
   }
   // 语音标记（预合成下划线 + 已读黄标）的可见性——只读 body 的 data-marks。
   // data-marks 是显隐的唯一真相源，由 app.js 在「朗读/面板状态变化」时写入：
@@ -1085,9 +1814,13 @@
     // 清单在 setPrebuiltDone 里已归一化过，这里直接复用；只有显式传 texts 时才重算。
     const list = texts ? texts.map(normPb).filter(Boolean) : (prebuiltDoneTexts || []);
     const exact = new Set(list);
-    root.querySelectorAll('.tts-unit[data-tts]').forEach(el => {
-      const t = normPb(el.textContent);
+    const { order } = groupDomUnits(root);
+    order.forEach(g => {
+      const t = normPb(g.text);
       let hit = exact.has(t);
+      if (!hit && t && window.Prebuilt && Prebuilt.canMatchText && Prebuilt.canMatchText(t)) {
+        hit = true;
+      }
       // 清单里有把标题/多句拼成一条的情况：正文单句按包含关系也算已合成
       if (!hit && t && list.length && list.length < 600) {
         for (let i = 0; i < list.length; i++) {
@@ -1097,8 +1830,10 @@
           }
         }
       }
-      if (hit) el.classList.add('pb-done');
-      else el.classList.remove('pb-done');
+      for (let k = 0; k < g.els.length; k++) {
+        if (hit) g.els[k].classList.add('pb-done');
+        else g.els[k].classList.remove('pb-done');
+      }
     });
   }
   function prebuiltRoots() {
@@ -1132,10 +1867,14 @@
   // 打开书籍或切换章节后，按持久化记录恢复已读荧光笔
   function applyStoredReadMarks(meta, root, chapter, toLocal) {
     if (!window.ReadMarks || !meta || !meta.id || !root) return;
+    // 标记不可见（暂停/退出朗读、离开听书面板）时整段跳过，绝不先清空再返回：
+    // 原来先清掉所有 .read 才判断 marksVisible，off 时清空后直接 return 不重套，
+    // 后台 15 秒同步/iframe 重建一触发就会把已读标抹掉；短句（<16字）走不了文本
+    // 兜底，回来看时第一句的灰标就永久没了。可见性恢复时 syncMarksVisibility 会重套。
+    if (!marksVisible()) return;
     // 先清掉旧黄标再按当前标记重画：清除「之后设为未读」后当前页要立刻生效，
     // 不能等翻页重绘才消失（旧逻辑只加不清，删掉的标记仍留在 DOM 上）。
     root.querySelectorAll('.tts-unit.read').forEach(el => el.classList.remove('read'));
-    if (!marksVisible()) return;
     const indices = window.ReadMarks.getChapter(meta.id, chapter);
     // 建一次索引供本轮所有已读复用：不传 toLocal 的 TXT/PDF 也走索引，
     // 文本匹配规则与逐句扫描完全一致（见 buildFindIndex/findUnitByText）。
@@ -1144,10 +1883,10 @@
     indices.forEach(rec => {
       // 兼容旧格式（纯数字 index）与新格式（{index, text}）
       if (typeof rec === 'number') {
-        markUnitRead(root, toLocal ? toLocal(rec) : rec, undefined, idx); hit++;
+        if (markUnitRead(root, toLocal ? toLocal(rec) : rec, undefined, idx)) hit++;
       } else if (rec && typeof rec.index === 'number') {
         const local = toLocal ? toLocal(rec.index, rec.text) : rec.index;
-        markUnitRead(root, local, rec.text, idx); hit++;
+        if (markUnitRead(root, local, rec.text, idx)) hit++;
       }
     });
     // 章节号兜底：已读按「章节号」存，书重新解析/目录变化/旧记录章节对不上时，
@@ -1170,12 +1909,12 @@
         const wanted = new Set();
         counts.forEach((c, n) => { if (c === 1) wanted.add(n); });
         if (wanted.size) {
-          const units = root.querySelectorAll('.tts-unit[data-tts]');
-          units.forEach(el => {
+          const { order } = groupDomUnits(root);
+          order.forEach(g => {
             // 已读黄标只看文本是否在已读记录里，不要求这句有预合成下划线；
             // 否则清单异步加载回来后重绘会把实时读过、没音频的句子黄标抹掉。
-            if (wanted.has(norm(el.textContent))) {
-              el.classList.add('read');
+            if (wanted.has(norm(g.text))) {
+              for (let k = 0; k < g.els.length; k++) g.els[k].classList.add('read');
             }
           });
         }
@@ -1627,8 +2366,9 @@
       clearHighlights(this.container);
       const el = findUnitByText(this.container, index, text);
       if (!el) return;
-      el.classList.add('active');
-      activeSpeechText = text || el.textContent || '';
+      setUnitClass(this.container, el, 'active', true);
+      activeSpeechText = text || getUnitText(this.container, el.dataset.tts) || el.textContent || '';
+      activeSpeechIndex = Number(el.dataset.tts);
       this._crossPages = null; // 每句重算：本句跨页分界（按播放进度提前翻页用）
       if (this.mode === 'page') {
         const style = getComputedStyle(this.container);
@@ -1653,14 +2393,18 @@
           const rebase = !!window.__readerTtsRebase;
           window.__readerTtsRebase = false;
           const next = followSentenceScroll({
+            owner: this, scroller: vp,
             s: { top, max: Math.max(0, vp.scrollHeight - vp.clientHeight), client: vp.clientHeight },
             rel: er.top - vr.top, elHeight: er.height,
             lift: window.__readerFollowLift || 0, head: window.__readerFollowHead || 0,
             prevTop: this._followDocTop, prevRel: this._followRel, prevChapter: this._followChapter,
             chapter: this.chapterIndex, instant, rebase,
             setTop: t => {
+              this._settingScroll = true;
+              clearTimeout(this._settingScrollTimer);
               try { vp.scrollTo({ top: t, behavior: 'auto' }); }
               catch (e) { vp.scrollTop = t; }
+              this._settingScrollTimer = setTimeout(() => { this._settingScroll = false; }, 120);
             },
             setLift: v => window.readerFollowLift(v),
             setHead: v => window.readerFollowHead(v)
@@ -1723,6 +2467,8 @@
 
     async restoreLocation(location) {
       if (!location) return;
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
       this.chapterIndex = Math.max(0, Math.min(location.chapter || 0, this.chapters.length - 1));
       this.render();
       if (this.mode === 'page') { this.goToPage(location.page || 0); return; }
@@ -1737,6 +2483,422 @@
     }
 
     destroy() { this.container = null; this.viewport = null; }
+  }
+
+  /* ---------------- EPUB 内存锚点拆章 ---------------- */
+  // 很多 EPUB 把一整卷（大章节 + 多个小章节）打包在同一个 HTML 文件里，仅靠 #id 锚点区分。
+  // 这会导致：滚动模式整卷挤在一页、翻页模式小章节不换页、预合成/按章删除把整卷算在一起。
+  // 打开 EPUB 时在内存中自动把这类多锚点 HTML 拆成独立虚拟 spine 文件（不改磁盘原文件），
+  // 并同步更新 OPF/NCX/NAV 与同卷脚注链接，让两端阅读、翻页、预合成、删除全部天然独立。
+  async function splitEpubAnchorChapters(buffer) {
+    if (!buffer || typeof window.JSZip === 'undefined' || typeof DOMParser === 'undefined') return buffer;
+    try {
+      const zip = await window.JSZip.loadAsync(buffer);
+      const findZipFile = (p) => {
+        if (!p) return null;
+        const clean = String(p).replace(/^\/+/, '');
+        let f = zip.file(clean);
+        if (f) return { path: clean, file: f };
+        try {
+          const dec = decodeURIComponent(clean);
+          f = zip.file(dec);
+          if (f) return { path: dec, file: f };
+        } catch (e) { /* ignore */ }
+        return null;
+      };
+      const resolveZipPath = (baseFile, rel) => {
+        if (!rel) return '';
+        const cleanRel = String(rel).split('#')[0];
+        if (!cleanRel) return String(baseFile || '').replace(/^\/+/, '');
+        const dir = String(baseFile || '').replace(/^\/+/, '').replace(/[^/]*$/, '');
+        try {
+          const u = new URL(cleanRel, 'http://epub.local/' + dir);
+          const raw = u.pathname.replace(/^\/+/, '');
+          const hit = findZipFile(raw);
+          if (hit) return hit.path;
+          try { return decodeURIComponent(raw); } catch (e) { return raw; }
+        } catch (e) {
+          return cleanRel.replace(/^\/+/, '');
+        }
+      };
+      const relativeZipHref = (fromFile, toFile) => {
+        const fromParts = String(fromFile || '').replace(/^\/+/, '').split('/').slice(0, -1);
+        const toParts = String(toFile || '').replace(/^\/+/, '').split('/');
+        let i = 0;
+        while (i < fromParts.length && i < toParts.length - 1 && fromParts[i] === toParts[i]) i++;
+        const up = fromParts.length - i;
+        const rel = [];
+        for (let k = 0; k < up; k++) rel.push('..');
+        for (let k = i; k < toParts.length; k++) rel.push(toParts[k]);
+        return rel.join('/');
+      };
+      const splitHrefFrag = (href) => {
+        const s = String(href || '').trim();
+        const idx = s.indexOf('#');
+        if (idx < 0) return { file: s, frag: '' };
+        let frag = s.slice(idx + 1);
+        try { frag = decodeURIComponent(frag); } catch (e) { /* keep raw */ }
+        return { file: s.slice(0, idx), frag };
+      };
+
+      const containerEntry = findZipFile('META-INF/container.xml');
+      if (!containerEntry) return buffer;
+      const parser = new DOMParser();
+      const serializer = new XMLSerializer();
+      const containerDoc = parser.parseFromString(await containerEntry.file.async('string'), 'application/xml');
+      const rootfileEl = containerDoc.querySelector('rootfile[full-path]');
+      const opfHit = rootfileEl ? findZipFile(rootfileEl.getAttribute('full-path')) : null;
+      if (!opfHit) return buffer;
+      const opfPath = opfHit.path;
+      const opfDoc = parser.parseFromString(await opfHit.file.async('string'), 'application/xml');
+      if (opfDoc.querySelector('parsererror')) return buffer;
+      const opfNs = opfDoc.documentElement ? opfDoc.documentElement.namespaceURI : 'http://www.idpf.org/2007/opf';
+
+      const manifestEl = opfDoc.querySelector('manifest');
+      const spineEl = opfDoc.querySelector('spine');
+      if (!manifestEl || !spineEl) return buffer;
+
+      const manifestById = new Map();
+      const manifestByPath = new Map();
+      let ncxPath = '';
+      let navPath = '';
+      const tocId = spineEl.getAttribute('toc') || '';
+      Array.prototype.slice.call(manifestEl.getElementsByTagName('item')).forEach(item => {
+        const id = item.getAttribute('id') || '';
+        const href = item.getAttribute('href') || '';
+        const mt = (item.getAttribute('media-type') || '').toLowerCase();
+        const props = item.getAttribute('properties') || '';
+        const fullPath = resolveZipPath(opfPath, href);
+        const rec = { id, href, fullPath, mediaType: mt, properties: props, el: item };
+        if (id) manifestById.set(id, rec);
+        if (fullPath && !manifestByPath.has(fullPath)) manifestByPath.set(fullPath, rec);
+        if ((tocId && id === tocId) || mt === 'application/x-dtbncx+xml') ncxPath = fullPath;
+        if (/\bnav\b/.test(props)) navPath = fullPath;
+      });
+
+      const spinePaths = new Set();
+      Array.prototype.slice.call(spineEl.getElementsByTagName('itemref')).forEach(ref => {
+        const rec = manifestById.get(ref.getAttribute('idref') || '');
+        if (rec && rec.fullPath && /html|xhtml/i.test(rec.mediaType)) spinePaths.add(rec.fullPath);
+      });
+
+      // 从 NCX 与 NAV 收集所有目录项指向的文件与锚点（保持目录顺序）
+      const tocFragsByFile = new Map();
+      const addTocEntry = (baseFile, rawHref) => {
+        if (!rawHref) return;
+        const { file, frag } = splitHrefFrag(rawHref);
+        const targetPath = resolveZipPath(baseFile, file);
+        if (!targetPath || !spinePaths.has(targetPath)) return;
+        let list = tocFragsByFile.get(targetPath);
+        if (!list) { list = []; tocFragsByFile.set(targetPath, list); }
+        if (list.indexOf(frag) < 0) list.push(frag);
+      };
+
+      let ncxDoc = null;
+      const ncxHit = ncxPath ? findZipFile(ncxPath) : null;
+      if (ncxHit) {
+        try {
+          ncxDoc = parser.parseFromString(await ncxHit.file.async('string'), 'application/xml');
+          if (!ncxDoc.querySelector('parsererror')) {
+            Array.prototype.slice.call(ncxDoc.getElementsByTagName('content')).forEach(el => {
+              addTocEntry(ncxHit.path, el.getAttribute('src'));
+            });
+          } else { ncxDoc = null; }
+        } catch (e) { ncxDoc = null; }
+      }
+
+      let navDoc = null;
+      const navHit = navPath ? findZipFile(navPath) : null;
+      if (navHit) {
+        try {
+          navDoc = parser.parseFromString(await navHit.file.async('string'), 'application/xhtml+xml');
+          if (navDoc.querySelector('parsererror')) navDoc = null;
+          if (navDoc) {
+            const navs = Array.prototype.slice.call(navDoc.getElementsByTagName('nav'));
+            const tocNav = navs.find(n => /\btoc\b/i.test(n.getAttribute('epub:type') || n.getAttribute('type') || '')) || navs[0];
+            if (tocNav) {
+              Array.prototype.slice.call(tocNav.getElementsByTagName('a')).forEach(a => {
+                addTocEntry(navHit.path, a.getAttribute('href'));
+              });
+            }
+          }
+        } catch (e) { navDoc = null; }
+      }
+
+      // 筛选需要拆分的文件（同 spine HTML 被 >=2 个不同目录项共享）
+      const candidates = [];
+      tocFragsByFile.forEach((frags, fullPath) => {
+        if (frags.length >= 2) candidates.push({ fullPath, frags });
+      });
+      if (!candidates.length) return buffer;
+
+      const findElByFrag = (doc, frag) => {
+        if (!frag || !doc || !doc.body) return null;
+        let el = null;
+        try { el = doc.getElementById(frag); } catch (e) { /* ignore */ }
+        if (el && el !== doc.body && doc.body.contains(el)) return el;
+        const all = doc.body.getElementsByTagName('*');
+        for (let i = 0; i < all.length; i++) {
+          const n = all[i];
+          if (n.getAttribute('id') === frag || (n.tagName.toLowerCase() === 'a' && n.getAttribute('name') === frag)) {
+            return n;
+          }
+        }
+        return null;
+      };
+      const hasVisibleContent = (frag) => {
+        if (!frag) return false;
+        if ((frag.textContent || '').replace(/\s+/g, '').length > 0) return true;
+        return !!(frag.querySelector && frag.querySelector('img,svg,image,video,audio,table'));
+      };
+      const makeSlicePath = (origPath, idx) => {
+        const dot = origPath.lastIndexOf('.');
+        const slash = origPath.lastIndexOf('/');
+        if (dot > slash) return origPath.slice(0, dot) + '__s' + idx + origPath.slice(dot);
+        return origPath + '__s' + idx + '.xhtml';
+      };
+
+      const splitInfoMap = new Map(); // origFullPath -> { slices: [{path, doc, frags}], defaultSlicePath, fragToSlicePath, idToSlicePath }
+      const usedIds = new Set(manifestById.keys());
+
+      for (const cand of candidates) {
+        const hit = findZipFile(cand.fullPath);
+        if (!hit) continue;
+        const rawHtml = await hit.file.async('string');
+        let doc = parser.parseFromString(rawHtml, 'application/xhtml+xml');
+        if (doc.querySelector('parsererror') || !doc.body) {
+          doc = parser.parseFromString(rawHtml, 'text/html');
+        }
+        if (!doc || !doc.body) continue;
+
+        const unmatchedFrags = [];
+        const elMap = new Map(); // el -> [frags]
+        cand.frags.forEach(frag => {
+          const el = findElByFrag(doc, frag);
+          if (!el) { unmatchedFrags.push(frag); return; }
+          let arr = elMap.get(el);
+          if (!arr) { arr = []; elMap.set(el, arr); }
+          arr.push(frag);
+        });
+        if (!elMap.size) continue;
+
+        // 按 DOM 文档流顺序排列真实锚点元素
+        const ordered = Array.from(elMap.entries()).map(([el, frags]) => ({ el, frags }));
+        ordered.sort((a, b) => {
+          if (a.el === b.el) return 0;
+          const pos = a.el.compareDocumentPosition(b.el);
+          if (pos & 4) return -1; // DOCUMENT_POSITION_FOLLOWING
+          if (pos & 2) return 1;  // DOCUMENT_POSITION_PRECEDING
+          return 0;
+        });
+
+        // 组装切片区间：前置内容（如卷标题）单独成第 0 段，其后每个真实锚点到下一锚点前各成一段
+        const segments = [];
+        const preRange = doc.createRange();
+        preRange.setStart(doc.body, 0);
+        preRange.setEndBefore(ordered[0].el);
+        const preFrag = preRange.cloneContents();
+        if (hasVisibleContent(preFrag)) {
+          segments.push({ content: preFrag, frags: unmatchedFrags.slice() });
+        } else if (unmatchedFrags.length) {
+          ordered[0].frags = unmatchedFrags.concat(ordered[0].frags);
+        }
+
+        for (let k = 0; k < ordered.length; k++) {
+          const r = doc.createRange();
+          r.setStartBefore(ordered[k].el);
+          if (k + 1 < ordered.length) r.setEndBefore(ordered[k + 1].el);
+          else r.setEnd(doc.body, doc.body.childNodes.length);
+          segments.push({ content: r.cloneContents(), frags: ordered[k].frags.slice() });
+        }
+        if (segments.length < 2) continue;
+
+        const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+        const slices = [];
+        const fragToSlicePath = new Map();
+        const idToSlicePath = new Map();
+
+        for (let k = 0; k < segments.length; k++) {
+          const slicePath = makeSlicePath(cand.fullPath, k);
+          const newDoc = document.implementation.createDocument(XHTML_NS, 'html', null);
+          const srcHtml = doc.documentElement;
+          if (srcHtml) {
+            Array.prototype.slice.call(srcHtml.attributes || []).forEach(attr => {
+              if (attr.name === 'xmlns') return;
+              try {
+                if (attr.namespaceURI) newDoc.documentElement.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+                else newDoc.documentElement.setAttribute(attr.name, attr.value);
+              } catch (e) { /* ignore */ }
+            });
+          }
+          const newHead = newDoc.createElementNS(XHTML_NS, 'head');
+          if (doc.head) {
+            Array.prototype.slice.call(doc.head.childNodes || []).forEach(node => {
+              try { newHead.appendChild(newDoc.importNode(node, true)); } catch (e) { /* ignore */ }
+            });
+          }
+          newDoc.documentElement.appendChild(newHead);
+          const newBody = newDoc.createElementNS(XHTML_NS, 'body');
+          Array.prototype.slice.call(doc.body.attributes || []).forEach(attr => {
+            if (attr.name === 'id' && k > 0) return;
+            try { newBody.setAttribute(attr.name, attr.value); } catch (e) { /* ignore */ }
+          });
+          newBody.appendChild(newDoc.importNode(segments[k].content, true));
+          newDoc.documentElement.appendChild(newBody);
+
+          // 索引本切片内全部 id / a[name]，供脚注与跨节链接重写
+          const allEls = newBody.getElementsByTagName('*');
+          for (let i = 0; i < allEls.length; i++) {
+            const n = allEls[i];
+            const nid = n.getAttribute('id');
+            if (nid && !idToSlicePath.has(nid)) idToSlicePath.set(nid, slicePath);
+            if (n.tagName.toLowerCase() === 'a') {
+              const nm = n.getAttribute('name');
+              if (nm && !idToSlicePath.has(nm)) idToSlicePath.set(nm, slicePath);
+            }
+          }
+          segments[k].frags.forEach(f => {
+            if (!fragToSlicePath.has(f)) fragToSlicePath.set(f, slicePath);
+          });
+          slices.push({ path: slicePath, doc: newDoc, frags: segments[k].frags });
+        }
+
+        splitInfoMap.set(cand.fullPath, {
+          origPath: cand.fullPath,
+          slices,
+          defaultSlicePath: slices[0].path,
+          fragToSlicePath,
+          idToSlicePath
+        });
+      }
+
+      if (!splitInfoMap.size) return buffer;
+
+      // 统一按目标文件+锚点解析重写后的切片路径
+      const resolveSplitTarget = (baseFile, rawHref) => {
+        if (!rawHref) return null;
+        const s = String(rawHref).trim();
+        if (/^(https?:|mailto:|javascript:|data:|tel:)/i.test(s)) return null;
+        const { file, frag } = splitHrefFrag(s);
+        // 纯 #id 指向拆分前的当前文件，目标可能已落在另一节。
+        const targetPath = file ? resolveZipPath(baseFile, file) : baseFile;
+        const info = splitInfoMap.get(targetPath);
+        if (!info) return null;
+        const slicePath = (frag && info.idToSlicePath.get(frag)) ||
+          info.fragToSlicePath.get(frag) ||
+          info.defaultSlicePath;
+        return { slicePath, frag };
+      };
+
+      const rewriteLinksInDoc = (doc, baseFile, curSlicePath) => {
+        let changed = false;
+        const links = doc.getElementsByTagName('a');
+        for (let i = 0; i < links.length; i++) {
+          const a = links[i];
+          const href = a.getAttribute('href');
+          if (!href) continue;
+          const mapped = resolveSplitTarget(baseFile, href);
+          if (!mapped) continue;
+          const newHref = (curSlicePath && mapped.slicePath === curSlicePath && mapped.frag)
+            ? ('#' + mapped.frag)
+            : (relativeZipHref(curSlicePath || baseFile, mapped.slicePath) + (mapped.frag ? '#' + mapped.frag : ''));
+          if (newHref !== href) {
+            a.setAttribute('href', newHref);
+            changed = true;
+          }
+        }
+        return changed;
+      };
+
+      // 1. 重写切片内部链接并写入 zip
+      splitInfoMap.forEach(info => {
+        info.slices.forEach(sl => {
+          rewriteLinksInDoc(sl.doc, info.origPath, sl.path);
+          const xhtml = '<?xml version="1.0" encoding="utf-8"?>\n' + serializer.serializeToString(sl.doc);
+          zip.file(sl.path, xhtml);
+        });
+      });
+
+      // 2. 重写未拆分的 spine HTML（如书内目录页 part0000.html）指向被拆文件的链接
+      const splitBaseNames = Array.from(splitInfoMap.keys()).map(p => p.split('/').pop());
+      for (const sp of spinePaths) {
+        if (splitInfoMap.has(sp)) continue;
+        const hit = findZipFile(sp);
+        if (!hit) continue;
+        const raw = await hit.file.async('string');
+        if (!splitBaseNames.some(bn => bn && raw.indexOf(bn) >= 0)) continue;
+        let doc = parser.parseFromString(raw, 'application/xhtml+xml');
+        if (doc.querySelector('parsererror') || !doc.body) continue;
+        if (rewriteLinksInDoc(doc, sp, sp)) {
+          zip.file(sp, '<?xml version="1.0" encoding="utf-8"?>\n' + serializer.serializeToString(doc));
+        }
+      }
+
+      // 3. 更新 OPF manifest 与 spine
+      const allocId = (base) => {
+        let candId = base;
+        let n = 1;
+        while (usedIds.has(candId)) { candId = base + '_' + (n++); }
+        usedIds.add(candId);
+        return candId;
+      };
+      const spineRefs = Array.prototype.slice.call(spineEl.getElementsByTagName('itemref'));
+      spineRefs.forEach(ref => {
+        const origId = ref.getAttribute('idref') || '';
+        const rec = manifestById.get(origId);
+        if (!rec) return;
+        const info = splitInfoMap.get(rec.fullPath);
+        if (!info) return;
+        const fragRef = opfDoc.createDocumentFragment();
+        info.slices.forEach((sl, idx) => {
+          const newId = allocId(origId + '__s' + idx);
+          const itemEl = opfDoc.createElementNS(opfNs, 'item');
+          itemEl.setAttribute('id', newId);
+          itemEl.setAttribute('href', relativeZipHref(opfPath, sl.path));
+          itemEl.setAttribute('media-type', rec.mediaType || 'application/xhtml+xml');
+          if (rec.properties && !/\bnav\b/.test(rec.properties)) itemEl.setAttribute('properties', rec.properties);
+          manifestEl.appendChild(itemEl);
+
+          const newRef = opfDoc.createElementNS(opfNs, 'itemref');
+          newRef.setAttribute('idref', newId);
+          const lin = ref.getAttribute('linear');
+          if (lin) newRef.setAttribute('linear', lin);
+          const rprops = ref.getAttribute('properties');
+          if (rprops) newRef.setAttribute('properties', rprops);
+          fragRef.appendChild(newRef);
+        });
+        if (ref.parentNode) ref.parentNode.replaceChild(fragRef, ref);
+      });
+      zip.file(opfPath, serializer.serializeToString(opfDoc));
+
+      // 4. 更新 NCX 与 NAV 目录指向独立切片文件
+      if (ncxDoc && ncxHit) {
+        let ncxChanged = false;
+        Array.prototype.slice.call(ncxDoc.getElementsByTagName('content')).forEach(el => {
+          const src = el.getAttribute('src');
+          const mapped = resolveSplitTarget(ncxHit.path, src);
+          if (!mapped) return;
+          el.setAttribute('src', relativeZipHref(ncxHit.path, mapped.slicePath));
+          ncxChanged = true;
+        });
+        if (ncxChanged) zip.file(ncxHit.path, serializer.serializeToString(ncxDoc));
+      }
+      if (navDoc && navHit) {
+        let navChanged = false;
+        Array.prototype.slice.call(navDoc.getElementsByTagName('a')).forEach(a => {
+          const href = a.getAttribute('href');
+          const mapped = resolveSplitTarget(navHit.path, href);
+          if (!mapped) return;
+          a.setAttribute('href', relativeZipHref(navHit.path, mapped.slicePath));
+          navChanged = true;
+        });
+        if (navChanged) zip.file(navHit.path, serializer.serializeToString(navDoc));
+      }
+
+      return await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+    } catch (e) {
+      return buffer;
+    }
   }
 
   /* ---------------- EPUB ---------------- */
@@ -1756,24 +2918,154 @@
       // 不使用 replacements:'base64'：它会把整本书的图片在打开时全部内联成 data URL，
       // 带大图/多图的 EPUB 会因此卡在 book.ready 打不开。改用默认 blob URL，图片由
       // unlockIframes()（移除 sandbox）+ repairImages()（zip 内图片兜底）保证显示。
-      this.book = window.ePub(this.buffer);
+      const preparedBuffer = await splitEpubAnchorChapters(this.buffer);
+      this.book = window.ePub(preparedBuffer);
       await this.book.ready;
-      // 目录 href 统一去掉 ../ 前缀，和 spine href 对齐（否则 display() 找不到 section）
-      this.chapters = ((this.book.navigation && this.book.navigation.toc) || []).map(ch => {
-        const c = Object.assign({}, ch);
-        if (c.href) c.href = normalizeEpubHref(c.href);
-        // app.js 统一读 chapter.title；EPUB 目录项只有 label，少了它顶栏会显示 undefined。
-        if (!c.title) c.title = c.label || '';
-        return c;
-      });
-      if (!this.chapters.length) this.chapters = [{ label: '正文', title: '正文', href: undefined }];
+      const spineItems = (this.book.spine && this.book.spine.spineItems) || [];
+      this._spineHrefs = spineItems.map(s => normalizeEpubHref(s.href || ''));
+      // 递归拍平嵌套目录（subitems），且 href 统一去掉 ../ 前缀以对齐 spine
+      const flatToc = [];
+      const walkToc = list => {
+        (list || []).forEach(ch => {
+          if (!ch) return;
+          const c = Object.assign({}, ch);
+          if (c.href) c.href = normalizeEpubHref(c.href);
+          if (!c.title) c.title = (c.label || '').trim();
+          if (c.href || c.title) flatToc.push(c);
+          if (Array.isArray(c.subitems) && c.subitems.length) walkToc(c.subitems);
+        });
+      };
+      walkToc(this.book.navigation && this.book.navigation.toc);
+      this.chapters = flatToc;
+      // 很多 EPUB 的 nav.xhtml/toc.ncx 目录为空（如 <ol/>）或只有一个笼统的顶层条目
+      // （整本书只一个 navPoint），但 spine 里有完整章节文件。
+      // 参考 Koodo Reader：目录为空或明显过少（≤1 条）时自动按 spine 逐节生成目录并提取
+      // <title>/<h1>/<h2>，跳过纯空导航页，彻底避免整本书只剩 1 个「正文」章节导致
+      // 无法切章/页码恒为 1/1/目录点不开。多章正常目录（如译文合集、长篇分章）保持原样。
+      if (this.chapters.length <= 1 && spineItems.length > 1) {
+        const built = [];
+        for (let i = 0; i < spineItems.length; i++) {
+          const item = spineItems[i];
+          const href = normalizeEpubHref(item.href || '');
+          let title = '';
+          let hasContent = true;
+          try {
+            const raw = this.book.archive && this.book.archive.getText
+              ? await this.book.archive.getText('/' + (item.canonical || item.href || '').replace(/^\/+/, ''))
+              : '';
+            if (raw) {
+              const mH = raw.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i);
+              const mT = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+              const pick = (mH && mH[1]) || (mT && mT[1]) || '';
+              title = pick.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+              // 纯 nav.xhtml 且几乎无正文时跳过（避免第一页停在空目录页）
+              const bodyOnly = raw.replace(/[\s\S]*?<body[^>]*>/i, '').replace(/<\/body>[\s\S]*/i, '').replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+              if (/(^|\/)nav\.xhtml$/i.test(href) && spineItems.length > 1 && bodyOnly.length < 40) {
+                hasContent = false;
+              }
+            }
+          } catch (e) { /* ignore */ }
+          if (!hasContent) continue;
+          const label = title || ('第 ' + (built.length + 1) + ' 节');
+          built.push({ label, title: label, href });
+        }
+        this.chapters = built;
+      }
+      // 合集/全集类 EPUB（如只列到「册」级的 7 条目录，但 spine 有近 200 个独立文件）：
+      // 仅在目录条数远少于 spine 数时，按每个大章区间扫描 h1/h2 标题补全为层级目录，
+      // 跳过 h3 避免几百条「一/二/三」刷屏，并复用标题自带 id 锚点直接跳转（不改原书）。
+      if (this.chapters.length > 1 && spineItems.length >= 16 && this.chapters.length * 4 <= spineItems.length) {
+        try {
+          const roots = [];
+          for (let i = 0; i < this.chapters.length; i++) {
+            const ch = this.chapters[i];
+            const base = normalizeEpubHref(ch && ch.href || '').split('#')[0];
+            const si = this._spineIndexOfHref ? this._spineIndexOfHref(base) : this._spineHrefs.indexOf(base);
+            if (si >= 0) roots.push({ ch, spineIdx: si, title: (ch.title || ch.label || '').trim() });
+          }
+          if (roots.length >= 2 && roots.length >= Math.floor(this.chapters.length * 0.7)) {
+            roots.sort((a, b) => a.spineIdx - b.spineIdx);
+            const cleanHeading = s => String(s || '')
+              .replace(/<[^>]+>/g, '')
+              .replace(/&nbsp;/gi, ' ')
+              .replace(/&amp;/gi, '&')
+              .replace(/&lt;/gi, '<')
+              .replace(/&gt;/gi, '>')
+              .replace(/&quot;/gi, '"')
+              .replace(/\[\d+\]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            const isTocNoise = t => !t || /^(总?目录|contents|table of contents)$/i.test(t);
+            const readSpineRaw = async (si) => {
+              const item = spineItems[si];
+              if (!item || !this.book.archive || !this.book.archive.getText) return '';
+              try {
+                return await this.book.archive.getText('/' + (item.canonical || item.href || '').replace(/^\/+/, ''));
+              } catch (e) { return ''; }
+            };
+            // 并发分批读取 spine 文本，缩短大合集开书耗时
+            const rawCache = new Array(spineItems.length).fill('');
+            const startAll = roots[0].spineIdx;
+            const BATCH = 16;
+            for (let b = startAll; b < spineItems.length; b += BATCH) {
+              const tasks = [];
+              for (let k = b; k < Math.min(spineItems.length, b + BATCH); k++) {
+                tasks.push(readSpineRaw(k).then(txt => { rawCache[k] = txt || ''; }));
+              }
+              await Promise.all(tasks);
+            }
+            const expanded = [];
+            for (let ri = 0; ri < roots.length; ri++) {
+              const r = roots[ri];
+              const nextStart = (ri + 1 < roots.length) ? roots[ri + 1].spineIdx : spineItems.length;
+              const rootIdx = expanded.length;
+              expanded.push(Object.assign({}, r.ch, { level: 0, tocRoot: true }));
+              const seenKey = new Set();
+              seenKey.add(r.spineIdx + '|' + r.title);
+              for (let si = r.spineIdx; si < nextStart; si++) {
+                const raw = rawCache[si];
+                if (!raw || raw.length < 700) continue;
+                const href = normalizeEpubHref((spineItems[si] && spineItems[si].href) || '');
+                if (!href) continue;
+                const re = /<(h[12])([^>]*)>([\s\S]*?)<\/\1>/gi;
+                let m;
+                while ((m = re.exec(raw)) !== null) {
+                  const tag = m[1].toLowerCase();
+                  const attrs = m[2] || '';
+                  const inner = m[3] || '';
+                  const text = cleanHeading(inner);
+                  if (isTocNoise(text)) continue;
+                  const idMatch = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i) ||
+                    inner.match(/<a\b[^>]*\b(?:id|name)\s*=\s*["']([^"']+)["']/i);
+                  const frag = idMatch ? idMatch[1].trim() : '';
+                  const entryHref = frag ? (href + '#' + frag) : href;
+                  const dedupKey = si + '|' + (frag || text);
+                  if (seenKey.has(dedupKey)) continue;
+                  if (si === r.spineIdx && text === r.title) continue;
+                  seenKey.add(dedupKey);
+                  expanded.push({
+                    label: text,
+                    title: text,
+                    href: entryHref,
+                    level: tag === 'h1' ? 1 : 2,
+                    tocParent: rootIdx
+                  });
+                }
+              }
+            }
+            if (expanded.length >= this.chapters.length * 2) {
+              this.chapters = expanded;
+            }
+          }
+        } catch (e) { /* ignore fallback errors */ }
+      }
+      if (!this.chapters.length) this.chapters = [{ label: '正文', title: '正文', href: this._spineHrefs[0] || undefined }];
       // 目录项常只指向一章的第一个 XHTML，后续页在 spine 里没有对应目录项
       // （例如正文每章跨 2 个文件）。建立 href→spine 索引，预合成时把本章
       // 跨的所有文件都取上，否则朗读/预合成只能拿到每章第一页。
-      this._spineHrefs = ((this.book.spine && this.book.spine.spineItems) || []).map(s => normalizeEpubHref(s.href || ''));
       this._chapterSpine = this.chapters.map(ch => {
         const h = normalizeEpubHref(ch.href || '').split('#')[0];
-        return this._spineHrefs.indexOf(h);
+        return this._spineIndexOfHref ? this._spineIndexOfHref(h) : this._spineHrefs.indexOf(h);
       });
       // 先用章节数作为页数，让打开立刻可用；locations 遍历整本书很慢，放后台生成。
       this.pageCount = Math.max(1, this.chapters.length);
@@ -1900,14 +3192,17 @@
         allowScriptedContent: true
       });
       this.rendition.flow(scroll ? 'scrolled' : 'paginated');
-      this.rendition.on('rendered', () => {
+      this.rendition.on('rendered', (section) => {
         // 每次 epub.js 重建 iframe 后都要重新套缩放，否则新 iframe 按固定像素宽
         // 直接溢出视口，看起来像左右被裁切。延迟一帧等布局定稿后再按真实宽高居中。
+        closeFootnotePopup();
         this.fitScale();
         requestAnimationFrame(() => this.fitScale());
+        this._syncScrollIframeSize();
         this.unlockIframes();
         const loc = this.rendition.currentLocation && this.rendition.currentLocation();
-        this.currentHref = (loc && loc.start && loc.start.href) || '';
+        if (section) this.currentSection = section;
+        this.currentHref = (section && section.href) || (loc && loc.start && loc.start.href) || this.currentHref || '';
         setTimeout(() => this.prepareContent(), 30);
         // iframe 可能在这次 rendered 之后才真正换好；单次重套会打在旧文档上，
         // 表现为「刚进去已读黄标没有，切章回来才有」。轮询到分句真正出现再套。
@@ -1988,14 +3283,24 @@
         } catch (e) { /* ignore */ }
         try {
           const doc = frame.contentDocument;
+          window.readerBindBookDrop?.(doc);
+          if (doc && doc.body) this._bindContentClicks(doc);
           // iframe 内的用户交互（滚动/触摸/点按）不冒泡到主 document，
           // 而 actAt 只在 markUserAction 被调用时才推进。不转发的话，
           // 用户在 EPUB 正文里翻页这种有效操作不会推进 actAt，
           // 另一端后台同步就当成"非新操作"拒绝跟随——即"有效操作同步不到对端"。
           if (doc && !doc.__readerActBound) {
             doc.__readerActBound = true;
+            window.readerBindMiniOutsideTap?.(doc);
             ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach(type => {
-              try { doc.addEventListener(type, () => { try { window.readerMarkUserAction && window.readerMarkUserAction(); } catch (e) {} }, { passive: true, capture: true }); }
+              try { doc.addEventListener(type, () => {
+                try { window.readerMarkUserAction && window.readerMarkUserAction(); } catch (e) {}
+                // EPUB 正文在 iframe 里，点击不冒泡到主 document 的浮窗关闭监听；
+                // 点正文（角标/句子/空白）就该收起搜索框/复制框等浮窗，这里补一条关闭通道。
+                if (type === 'pointerdown' || type === 'touchstart') {
+                  try { window.readerDismissFloats && window.readerDismissFloats(); } catch (e) {}
+                }
+              }, { passive: true, capture: true }); }
               catch (e) { /* ignore */ }
             });
           }
@@ -2018,7 +3323,8 @@
               // 让内容「在规定宽度内生成」而不是生成后再裁（用户明确要求）。
               // 只在滚动模式注入：按页模式依赖 epub.js 的固定列布局，强加 max-width 会破坏分页。
               (this.mode !== 'page'
-                ? 'body{overflow-x:hidden!important;}' +
+                ? 'html,body{touch-action:pan-y!important;}' +
+                  'body{overflow-x:hidden!important;}' +
                   'body *{max-width:100%!important;box-sizing:border-box!important;}' +
                   'body,body *{overflow-wrap:break-word!important;word-wrap:break-word!important;}' +
                   'img,svg,table,pre,video,canvas{max-width:100%!important;height:auto!important;}' +
@@ -2050,6 +3356,55 @@
               // 不做时间节流：EPUB iframe 内连续滚动也立即连续翻页
               window.readerWheelTurn(dy > 0 ? 1 : -1);
             }, { passive: false });
+          }
+          // 记录 iframe 内的触摸拖动，避免手指拖到带下划线的句子松手后被误判为「点句起读」拉回原位
+          if (doc && doc.documentElement && !doc.documentElement.dataset.dragTrackHook) {
+            doc.documentElement.dataset.dragTrackHook = '1';
+            let dsx = 0, dsy = 0;
+            doc.addEventListener('touchstart', e => {
+              if (e.touches.length === 1) { dsx = e.touches[0].clientX; dsy = e.touches[0].clientY; }
+            }, { passive: true });
+            doc.addEventListener('touchmove', e => {
+              if (e.touches.length !== 1) return;
+              const t = e.touches[0];
+              if (Math.abs(t.clientX - dsx) > 10 || Math.abs(t.clientY - dsy) > 10) {
+                window.__readerLastTouchDragAt = Date.now();
+              }
+            }, { passive: true });
+          }
+          // iframe 内的触摸事件不会冒泡到父页面，父页面 #viewport 上的左右滑翻页（bindSwipeTurn）
+          // 在文字区完全收不到：只有页边留白/iframe 之外的区域能滑动翻页，手指按在正文上拖不动。
+          // 这里在 iframe 文档里补同一套「左滑下一页、右滑上一页」，只在手机按页模式生效。
+          if (doc && doc.documentElement && !doc.documentElement.dataset.swipeHook) {
+            doc.documentElement.dataset.swipeHook = '1';
+            if (window.readerBindScrollGesture) window.readerBindScrollGesture(doc);
+            let sx = 0, sy = 0, st = 0, swiping = false;
+            const canTurn = () => !!(window.readerCanSwipeTurn && window.readerCanSwipeTurn());
+            doc.addEventListener('touchstart', e => {
+              if (!canTurn() || e.touches.length !== 1) { swiping = false; return; }
+              const t = e.touches[0];
+              sx = t.clientX; sy = t.clientY; st = Date.now(); swiping = true;
+            }, { passive: true });
+            doc.addEventListener('touchmove', e => {
+              if (!swiping || e.touches.length !== 1) return;
+              const t = e.touches[0];
+              const dx = Math.abs(t.clientX - sx), dy = Math.abs(t.clientY - sy);
+              if (canTurn() && dx > 10 && dx > dy && e.cancelable) e.preventDefault();
+            }, { passive: false });
+            doc.addEventListener('touchend', e => {
+              if (!swiping) return;
+              swiping = false;
+              if (!canTurn() || !window.readerSwipeTurn) return;
+              // 正在选字（长按后拖选柄）时不翻页
+              try { const sel = doc.getSelection && doc.getSelection(); if (sel && String(sel).trim()) return; } catch (err) { /* ignore */ }
+              const t = e.changedTouches && e.changedTouches[0];
+              if (!t) return;
+              const dx = t.clientX - sx, dy = t.clientY - sy;
+              if (Date.now() - st > 900) return;
+              if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
+              window.readerSwipeTurn(dx < 0 ? 1 : -1);
+            }, { passive: true });
+            doc.addEventListener('touchcancel', () => { swiping = false; }, { passive: true });
           }
           // iframe 内的选区事件不会冒泡到父页面，主动通知父页面更新“从这里朗读”按钮
           if (doc && doc.documentElement && !doc.documentElement.dataset.selectionHook) {
@@ -2135,14 +3490,91 @@
       doc.body.dataset.fontRatiosReady = '1';
     }
 
+    // 为书籍里特意指定的局部特殊字体补充系统回退族：
+    // 很多中文 EPUB 只写了 "dk-kaiti"、"方正楷体"、"FZKTK" 等名称而未内嵌字体文件，
+    // 保留原字体名在最前（若书有 @font-face 优先用原字体），再追加系统对应回退字体。
+    enhanceFontFamilyFallback(rawFont) {
+      const f = String(rawFont || '').trim();
+      if (!f) return f;
+      // 书内字体排在前面。通用字体必须放到最后，否则安卓会提前落到系统黑体。
+      const named = f.replace(/(?:,\s*(?:sans-serif|serif|cursive|system-ui)\s*)+$/i, '');
+      const low = named.toLowerCase();
+      if (/kai|楷|biaukai|\bkt\b|fzkt/.test(low)) {
+        return named + ',KaiTi,"Kaiti SC",STKaiti,"BiauKai",ReaderKai,serif';
+      }
+      if (/fangsong|仿宋|\bfs\b|fzfs/.test(low)) {
+        return named + ',FangSong,"FangSong_GB2312",STFangsong,ReaderSerif,serif';
+      }
+      if (/hei|黑|\bht\b|fzht|yahei|微软雅黑|pingfang|noto sans/.test(low)) {
+        return f + ',"Microsoft YaHei",SimHei,"PingFang SC",sans-serif';
+      }
+      if (/simsun|song|宋|mincho|fzss/.test(low)) {
+        return named + ',SimSun,"Songti SC",STSong,ReaderSerif,serif';
+      }
+      if (/mono|code|courier|consolas|menlo|inconsolata/.test(low)) {
+        return f + ',Consolas,"Courier New",monospace';
+      }
+      return f;
+    }
+
+    // 在阅读器注入统一字体之前，记录书内特意区别于正文的局部字体变化（如楷体/仿宋/信件/外文引用）。
+    // 普通正文段落仍服从用户在阅读器里选择的字体，只有书内刻意换了字体的元素才会保留原字体变化。
+    captureFontFamilies(doc) {
+      if (!doc.body || doc.body.dataset.fontFamiliesReady === '1') return;
+      const view = doc.defaultView || window;
+      const normFont = s => String(s || '').toLowerCase().replace(/["']/g, '')
+        .replace(/\s*,\s*/g, ',').replace(/\s+/g, ' ').trim();
+      const baseFonts = new Set();
+      try {
+        const bf = normFont(view.getComputedStyle(doc.body).fontFamily);
+        if (bf) baseFonts.add(bf);
+      } catch (e) { /* ignore */ }
+      // 统计 <p> 中按字数加权占比最多的字体作为正文基准字体
+      const pCounts = new Map();
+      doc.querySelectorAll('p').forEach(p => {
+        const len = String(p.textContent || '').trim().length;
+        if (!len) return;
+        try {
+          const nf = normFont(view.getComputedStyle(p).fontFamily);
+          if (nf) pCounts.set(nf, (pCounts.get(nf) || 0) + len);
+        } catch (e) { /* ignore */ }
+      });
+      let dominantP = '', maxLen = 0;
+      pCounts.forEach((cnt, nf) => { if (cnt > maxLen) { maxLen = cnt; dominantP = nf; } });
+      if (dominantP) baseFonts.add(dominantP);
+
+      const selector = 'p,h1,h2,h3,h4,h5,h6,div,span,li,td,th,blockquote,pre,code,figcaption,cite,em,strong,b,i,small,font';
+      doc.querySelectorAll(selector).forEach(el => {
+        if (!String(el.textContent || '').trim()) return;
+        try {
+          const raw = view.getComputedStyle(el).fontFamily;
+          const nf = normFont(raw);
+          if (!nf || baseFonts.has(nf)) return;
+          const parent = el.parentElement;
+          let parentNf = '';
+          if (parent && parent !== doc.body && parent !== doc.documentElement) {
+            try { parentNf = normFont(view.getComputedStyle(parent).fontFamily); } catch (e) { /* ignore */ }
+          }
+          if (nf !== parentNf) {
+            el.dataset.origFont = this.enhanceFontFamilyFallback(raw);
+          }
+        } catch (e) { /* ignore */ }
+      });
+      doc.body.dataset.fontFamiliesReady = '1';
+    }
+
     applyTheme() {
       const doc = this.contentDocument();
       if (!doc || !doc.head) return;
       // 把主文档的标记显隐真相同步到 iframe 根，供上面固定的 data-marks 规则使用。
       // 只是复制属性值，不含任何判定——改色/透明度时主文档 data-marks 没变，这里照抄即可。
       try {
-        if (doc.documentElement) doc.documentElement.dataset.marks =
-          (document.body && document.body.dataset.marks === 'on') ? 'on' : 'off';
+        if (doc.documentElement) {
+          doc.documentElement.dataset.marks =
+            (document.body && document.body.dataset.marks === 'on') ? 'on' : 'off';
+          doc.documentElement.dataset.markStyle =
+            (document.body && document.body.dataset.markStyle) || 'classic';
+        }
       } catch (e) { /* ignore */ }
       // 标记色与 styles.css 的 --read-mark/--pb-mark/--active-mark/--active-line 一一对应：
       // EPUB 正文在 iframe 里读不到主文档变量，这里内置一份同样的值，避免两处颜色对不上。
@@ -2171,30 +3603,96 @@
         if (custom && custom.activeMark) t.activeMark = custom.activeMark;
         if (custom && custom.activeLine) t.activeLine = custom.activeLine;
       } catch (e) { /* 老版本 Settings 没有 markColors，忽略 */ }
+      installReaderFonts(doc);
       const fontMap = {
         system: '-apple-system,"Segoe UI","Microsoft YaHei",sans-serif',
-        serif: '"SimSun","Songti SC",Georgia,serif',
+        serif: 'ReaderSerif,"SimSun","Songti SC",Georgia,serif',
         sans: '"Microsoft YaHei","PingFang SC",Arial,sans-serif',
-        kai: 'KaiTi,STKaiti,"Kaiti SC",serif'
+        kai: 'ReaderKai,KaiTi,STKaiti,"Kaiti SC",serif'
       };
       const fontFamily = fontMap[settings.font] || fontMap.system;
       const fontSize = Number(settings.size) || 18;
-      const lineHeight = (Number(settings.line) || 30) / fontSize;
-      // 必须在注入自己的样式前记录原始比例，否则读到的已是缩放后的字号
+      const lineHeight = Settings.lineRatio(settings);
+      // 必须在注入自己的样式前记录原始比例与局部特殊字体，否则读到的已是覆盖后的样式
       this.captureFontRatios(doc);
+      this.captureFontFamilies(doc);
       let style = doc.getElementById('reader-theme-style');
       if (!style) {
         style = doc.createElement('style');
         style.id = 'reader-theme-style';
         doc.head.appendChild(style);
       }
-      // 只统一字体与行距，不再把所有元素 font-size 设成 inherit，
+      const ms = settings.markStyle || 'classic';
+      let markCss = '';
+      if (ms === 'underline') {
+        markCss =
+          '.tts-unit.read{background:none!important;border-radius:0!important;text-decoration:underline!important;text-decoration-color:' + t.readMark + '!important;text-decoration-thickness:2px!important;text-underline-offset:4px!important;}' +
+          '.tts-unit.pb-done{box-shadow:none!important;border-bottom:1.5px dotted ' + t.pbMark + '!important;border-radius:0!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{background:' + t.activeMark + '!important;border-radius:4px!important;border-bottom:none!important;text-decoration:none!important;box-shadow:inset 0 -2px 0 ' + t.activeLine + '!important;}';
+      } else if (ms === 'tint') {
+        markCss =
+          '.tts-unit.read{background:color-mix(in srgb,' + t.readMark + ' 45%,transparent)!important;border-radius:4px!important;padding:1px 0!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
+          '.tts-unit.pb-done{box-shadow:inset 0 -1.5px 0 color-mix(in srgb,' + t.pbMark + ' 72%,transparent)!important;border-radius:3px!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{background:' + t.activeMark + '!important;border-radius:5px!important;padding:1px 0!important;box-shadow:0 0 0 1.5px color-mix(in srgb,' + t.activeLine + ' 60%,transparent)!important;}';
+      } else if (ms === 'ink') {
+        markCss =
+          '.tts-unit.read{background:none!important;opacity:.62!important;}' +
+          '.tts-unit.pb-done{box-shadow:none!important;border-bottom:1px dashed color-mix(in srgb,' + t.pbMark + ' 65%,transparent)!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{opacity:1!important;background:' + t.activeMark + '!important;border-radius:4px!important;border-bottom:none!important;box-shadow:-3px 0 0 ' + t.activeLine + '!important;}';
+      } else if (ms === 'clean') {
+        markCss =
+          '.tts-unit.read:not(.active){background:none!important;}' +
+          '.tts-unit.pb-done:not(.active){box-shadow:none!important;}' +
+          '.tts-unit.active,.tts-unit.read.active,.tts-unit.pb-done.active{background:' + t.activeMark + '!important;border-radius:4px!important;box-shadow:inset 0 -2px 0 ' + t.activeLine + '!important;}';
+      } else {
+        markCss =
+          '.tts-unit.active,.tts-unit.read.active{background:' + t.activeMark + '!important;border-radius:3px!important;box-shadow:0 0 0 1px ' + t.activeLine + '!important;}' +
+          '.tts-unit.read{background:linear-gradient(transparent 46%,' + t.readMark + ' 62%)!important;border-radius:3px!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
+          '.tts-unit.pb-done{box-shadow:inset 0 -2px 0 ' + t.pbMark + '!important;border-radius:2px!important;}' +
+          '.tts-unit.pb-done.active{background:' + t.activeMark + '!important;box-shadow:0 0 0 1px ' + t.activeLine + ',inset 0 -2px 0 ' + t.pbMark + '!important;}';
+      }
+      const preserveBook = !!(settings && settings.preserveBookStyle);
+      if (preserveBook) {
+        // 保留原书精排模式：只设置主题基础底色/文字色/默认字号与听书标记，
+        // 不再抹平原书自带的引文框、装饰底纹、特殊段距、行距与局部字体。
+        style.textContent =
+          'html,body{background:' + t.bg + '!important;color:' + t.text + ';' +
+            'font-family:' + fontFamily + ';font-size:' + fontSize + 'px;' +
+            'line-height:' + lineHeight.toFixed(2) + ';}' +
+          'html body a,html body a:link,html body a:visited,html body a:hover{' +
+            'color:' + t.link + ';}' +
+          '::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}' +
+          '::-webkit-scrollbar-track{background:transparent!important;}' +
+          '::-webkit-scrollbar-thumb{background:transparent!important;border:0!important;}' +
+          '* {scrollbar-width:none!important;-ms-overflow-style:none!important;}' +
+          markCss +
+          'html[data-marks="off"] .tts-unit.read:not(.active){background:none!important;text-decoration:none!important;opacity:1!important;}' +
+          'html[data-marks="off"] .tts-unit.pb-done:not(.active){box-shadow:none!important;border-bottom:none!important;}';
+        // 清理之前「统一排版」模式写上去的内联行距覆盖
+        try {
+          if (doc.documentElement) doc.documentElement.style.removeProperty('line-height');
+          if (doc.body) doc.body.style.removeProperty('line-height');
+          doc.querySelectorAll('p,div,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,figcaption').forEach(el => {
+            if (el.style.lineHeight === 'inherit') el.style.removeProperty('line-height');
+          });
+        } catch (e) { /* ignore */ }
+        // 仍按比例缩放字号，让用户调大/调小字号时标题与正文保持原比例
+        doc.querySelectorAll('[data-orig-ratio]').forEach(el => {
+          const ratio = parseFloat(el.dataset.origRatio) || 1;
+          el.style.setProperty('font-size', (fontSize * ratio).toFixed(2) + 'px', 'important');
+        });
+        liftDarkText(doc.body);
+        return;
+      }
+      // 统一排版模式（默认）：只统一字体与行距，不再把所有元素 font-size 设成 inherit，
       // 否则标题、注释、小字会被抹平成同一个大小。
       style.textContent =
         'html,body{background:' + t.bg + '!important;color:' + t.text + '!important;' +
           'font-family:' + fontFamily + '!important;font-size:' + fontSize + 'px!important;' +
           'line-height:' + lineHeight.toFixed(2) + '!important;}' +
-        'p,div,span,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,figcaption,cite,em,strong,small{' +
+        'html body p,html body div,html body span,html body li,html body td,html body th,' +
+        'html body h1,html body h2,html body h3,html body h4,html body h5,html body h6,' +
+        'html body blockquote,html body pre,html body figcaption,html body cite,html body em,html body strong,html body small{' +
           'font-family:inherit!important;line-height:inherit!important;}' +
         'html body a,html body a:link,html body a:visited,html body a:hover{' +
           'color:' + t.link + '!important;text-decoration:underline!important;}' +
@@ -2203,21 +3701,17 @@
         // 会把阅读主题的背景盖掉或给正文加框；统一压掉，背景/边框由阅读器控制。
         'html,body{background-image:none!important;box-shadow:none!important;text-shadow:none!important;}' +
         'p,div,li,td,th,blockquote,pre{background-image:none!important;}' +
+        // 书自带段距（如 p{margin:0 0 1em}）阅读器原本不接管，和行距叠在一起显宽。
+        // 强制把段落上下外边距压到用户设定的「段间距」，与 TXT 的段距口径一致。
+        'p{margin-top:' + (Number(settings.para) || 0) + 'px!important;margin-bottom:' + (Number(settings.para) || 0) + 'px!important;}' +
         'font[face],font[size],font[color]{font-family:inherit!important;font-size:inherit!important;color:inherit!important;}' +
         '::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}' +
         '::-webkit-scrollbar-track{background:transparent!important;}' +
         '::-webkit-scrollbar-thumb{background:transparent!important;border:0!important;}' +
         '* {scrollbar-width:none!important;-ms-overflow-style:none!important;}' +
-        '.tts-unit.active,.tts-unit.read.active{background:' + t.activeMark + '!important;border-radius:3px!important;box-shadow:0 0 0 1px ' + t.activeLine + '!important;}' +
-        '.tts-unit.read{background:linear-gradient(transparent 46%,' + t.readMark + ' 62%)!important;border-radius:3px!important;-webkit-box-decoration-break:clone;box-decoration-break:clone;}' +
-        '.tts-unit.pb-done{box-shadow:inset 0 -2px 0 ' + t.pbMark + '!important;border-radius:2px!important;}' +
-        '.tts-unit.pb-done.active{background:' + t.activeMark + '!important;box-shadow:0 0 0 1px ' + t.activeLine + ',inset 0 -2px 0 ' + t.pbMark + '!important;}' +
-        // 显隐只认 iframe 根上的 data-marks（由 applyTheme 开头从主文档同步过来），
-        // 不再在这里调 marksVisible() 重判：改颜色/透明度也会走 applyTheme，
-        // 若在这里判定，用户停在非 AI 面板改色时就会把黄标一起隐藏掉。
-        // 规则本身恒定存在，靠属性开关，样式改动不影响显隐。
-        'html[data-marks="off"] .tts-unit.read:not(.active){background:none!important;}' +
-        'html[data-marks="off"] .tts-unit.pb-done:not(.active){box-shadow:none!important;}';
+        markCss +
+        'html[data-marks="off"] .tts-unit.read:not(.active){background:none!important;text-decoration:none!important;opacity:1!important;}' +
+        'html[data-marks="off"] .tts-unit.pb-done:not(.active){box-shadow:none!important;border-bottom:none!important;}';
       // 书籍自带 CSS 常用 .chapter a{color:#000!important} 等高优先级规则，
       // 会压过上面注入的 a{...}!important。直接给每个链接写 inline !important
       // （CSS 中优先级最高），并让链接内子元素继承，确保各主题下都能正确着色。
@@ -2232,8 +3726,53 @@
         const ratio = parseFloat(el.dataset.origRatio) || 1;
         el.style.setProperty('font-size', (fontSize * ratio).toFixed(2) + 'px', 'important');
       });
+      // 还原书内特意区别于正文的局部字体变化（如楷体/仿宋/信件/引用）
+      doc.querySelectorAll('[data-orig-font]').forEach(el => {
+        const ff = el.dataset.origFont;
+        if (ff) el.style.setProperty('font-family', ff, 'important');
+      });
+      // 书籍自带 CSS 常用 .calibre1 / body p / 行内 style="line-height:..." 写死行距，
+      // 优先级高于注入的样式表，导致用户手动拖行距滑块毫无反应。
+      // 直接在 body 与正文块级元素上写 inline !important，保证手动行距 100% 生效。
+      const lhStr = lineHeight.toFixed(2);
+      try {
+        if (doc.documentElement) doc.documentElement.style.setProperty('line-height', lhStr, 'important');
+        if (doc.body) doc.body.style.setProperty('line-height', lhStr, 'important');
+        doc.querySelectorAll('p,div,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,figcaption').forEach(el => {
+          el.style.setProperty('line-height', 'inherit', 'important');
+        });
+      } catch (e) { /* ignore */ }
       // 内容归一化（只加语义 class、剥离 <font> 硬编码，不动文字顺序）
       normalizeContent(doc.body);
+      // 尊重原书负边距的设计意图：只要没冲出页面边界就原样保留；
+      // 只有当大字号/窄屏下真的越过 body 左/右/顶边界会被裁切时，才刚好收回贴边。
+      try {
+        const view = doc.defaultView;
+        if (view && view.getComputedStyle && doc.body) {
+          const bodyRect = doc.body.getBoundingClientRect();
+          if (bodyRect.width > 40) {
+            doc.querySelectorAll('p,div,blockquote,h1,h2,h3,h4,h5,h6,li').forEach(el => {
+              const cs = view.getComputedStyle(el);
+              const ml = parseFloat(cs.marginLeft) || 0;
+              const mr = parseFloat(cs.marginRight) || 0;
+              const mt = parseFloat(cs.marginTop) || 0;
+              if (ml >= -0.5 && mr >= -0.5 && mt >= -0.5) return;
+              const r = el.getBoundingClientRect();
+              if (ml < -0.5 && r.left < bodyRect.left - 1) {
+                const need = Math.ceil(ml + (bodyRect.left - r.left));
+                el.style.setProperty('margin-left', Math.min(0, need) + 'px', 'important');
+              }
+              if (mr < -0.5 && r.right > bodyRect.right + 1) {
+                const need = Math.ceil(mr + (r.right - bodyRect.right));
+                el.style.setProperty('margin-right', Math.min(0, need) + 'px', 'important');
+              }
+              if (mt < -0.5 && r.top < bodyRect.top - 1) {
+                el.style.setProperty('margin-top', '0px', 'important');
+              }
+            });
+          }
+        }
+      } catch (e) { /* ignore */ }
       // 深色主题下把书籍自带 CSS 的深色标题/小字提亮
       liftDarkText(doc.body);
     }
@@ -2283,60 +3822,313 @@
       if (!doc || !doc.body) return;
       this.applyTheme();
       this.repairImages();
+      this._bindContentClicks(doc);
       if (doc.body.dataset.ttsReady === '1') return;
       this.units = [];
-      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-          const parent = node.parentElement;
-          if (!parent || /^(script|style)$/i.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
-          return NodeFilter.FILTER_ACCEPT;
-        }
-      });
-      const nodes = [];
-      while (walker.nextNode()) nodes.push(walker.currentNode);
-      mergeIsolatedSymbols(nodes).forEach(node => {
-        const sentences = splitSentences(node.nodeValue);
-        if (!sentences.length) return;
-        const fragment = doc.createDocumentFragment();
-        // 若文本位于超链接内，新建的 tts-unit span 必须继承链接颜色，
-        // 否则书籍 CSS 的 "a span{color:#000!important}" 会把链接文字压成黑色。
-        const parent = node.parentNode;
-        const inLink = parent && parent.closest && parent.closest('a');
-        const unitStart = this.units.length;
-        sentences.forEach((sentence, si) => {
-          const span = doc.createElement('span');
-          span.className = 'tts-unit';
-          span.setAttribute('data-tts', String(this.units.length));
-          span.textContent = sentence;
-          if (inLink) span.style.setProperty('color', 'inherit', 'important');
-          // index 必须与 data-tts 完全一致（push 前 length=0 → index=0）。
-          // 曾用 length-1 导致 unit.index 比 data-tts 小 1：文本匹配命中时靠
-          // findUnitByText 兜底掩盖，一旦繁简切换/异体字让文本匹配失败，就退回
-          // byIndex 定位到上一句，表现为「标这句却读上一句」。TXT 的路径本来就是
-          // index=length，这里对齐它。
-          this.units.push({ text: sentence, rawText: sentences.raw && sentences.raw[si],
-            index: this.units.length, chapter: this.chapterIndex });
-          fragment.appendChild(span);
-        });
-        tagLegacyUnits(this.units.slice(unitStart), node.nodeValue);
-        node.parentNode.replaceChild(fragment, node);
+      collectTextGroups(doc.body).forEach(group => {
+        wrapTextGroupWithUnits(doc, group, this.units, this.chapterIndex, true);
       });
       doc.body.dataset.ttsReady = '1';
-      // 手机端：iframe 内点击句子也能直接从该句朗读（事件不冒泡到父页面）
-      const docRoot = doc && doc.documentElement;
-      if (docRoot && !docRoot.dataset.unitTapHook) {
-        docRoot.dataset.unitTapHook = '1';
-        doc.addEventListener('click', event => {
-          try { if (window.readerOnUnitTap) window.readerOnUnitTap(event); } catch (e) { /* ignore */ }
-        });
-      }
       applyStoredReadMarks(this.meta, doc, this.chapterIndex, (i, t) => this.globalToLocalIndex(i, t));
       applyPrebuiltDone(doc);
       // 首次打开时 iframe 才注入 tts-unit，简体显示转换又要 replaceChild 重建节点，
       // 固定延迟赶不上大书/慢设备，表现为「刚进去已读黄标没有，切章回来才有」。
       // 观察 DOM 变化，幂等重套已读和预合成标记，几秒后自动断线。
       this._watchReadMarks(doc);
+    }
+
+    _bindContentClicks(doc) {
+      // 多看角标改为按钮，避免浏览器悬停或长按显示编码后的章节地址。
+      for (const link of doc.querySelectorAll('a.duokan-footnote[href*="#"]')) {
+        const href = link.getAttribute('href');
+        if (!/__s\d+\.x?html#/i.test(href) && !doc.getElementById(href.slice(1))) continue;
+        if (isExternalNonBookHref(href)) continue;
+        link.dataset.noteHref = href;
+        link.removeAttribute('href');
+        link.setAttribute('role', 'button');
+        link.setAttribute('aria-label', '注释');
+        link.tabIndex = 0;
+        link.style.cursor = 'pointer';
+        link.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            link.click();
+          }
+        });
+      }
+      // 手机端：iframe 内点击句子也能直接从该句朗读（事件不冒泡到父页面）；
+      // 命中注释角标时优先就地弹出浮窗，抓不到内容再优雅降级回原跳转。
+      const docRoot = doc && doc.documentElement;
+      if (docRoot && !docRoot.dataset.unitTapHook) {
+        docRoot.dataset.unitTapHook = '1';
+        doc.addEventListener('click', event => {
+          let anchor = event.target && event.target.closest ? event.target.closest('a[href],a[data-note-href]') : null;
+          // 手机端手指点小注释图标（如《白夜》12px 多看放大镜）容易偏几像素，
+          // 未直接命中时在 22px 半径内自动吸附最近的注释角标。
+          if ((!anchor || !isFootnoteAnchor(anchor)) && typeof event.clientX === 'number' && typeof event.clientY === 'number') {
+            const sel = doc.defaultView && doc.defaultView.getSelection ? String(doc.defaultView.getSelection() || '').trim() : '';
+            if (!sel) {
+              let best = null, bestDist = 22;
+              const cands = doc.querySelectorAll('a[data-note-href],a.duokan-footnote[href*="#"],a.noteref[href*="#"],a.note-ref[href*="#"],a.footnote-ref[href*="#"],sup a[href*="#"],a[href*="#"] img');
+              for (let i = 0; i < cands.length; i++) {
+                const el = cands[i].tagName === 'IMG' ? (cands[i].closest ? cands[i].closest('a[href],a[data-note-href]') : null) : cands[i];
+                if (!el || !isFootnoteAnchor(el)) continue;
+                const r = el.getBoundingClientRect();
+                if (!r || (!r.width && !r.height)) continue;
+                const dx = event.clientX < r.left ? (r.left - event.clientX) : (event.clientX > r.right ? (event.clientX - r.right) : 0);
+                const dy = event.clientY < r.top ? (r.top - event.clientY) : (event.clientY > r.bottom ? (event.clientY - r.bottom) : 0);
+                const dist = Math.hypot(dx, dy);
+                if (dist <= bestDist) { bestDist = dist; best = el; }
+              }
+              if (best) anchor = best;
+            }
+          }
+          if (anchor && isFootnoteAnchor(anchor)) {
+            if (this._handleFootnoteClick(event, anchor, doc)) return;
+          }
+          try { if (window.readerOnUnitTap) window.readerOnUnitTap(event); } catch (e) { /* ignore */ }
+        }, true);
+      }
+    }
+
+    _handleFootnoteClick(event, anchor, doc) {
+      const href = String(anchor.getAttribute('data-note-href') || anchor.getAttribute('href') || '').trim();
+      const hashIdx = href.indexOf('#');
+      if (hashIdx < 0) return false;
+      const targetFile = href.slice(0, hashIdx);
+      let targetId = href.slice(hashIdx + 1);
+      try { targetId = decodeURIComponent(targetId); } catch (e) { /* keep raw */ }
+      if (!targetId) return false;
+
+      let rect = null;
+      try {
+        const aRect = anchor.getBoundingClientRect();
+        const iframe = (doc && doc.defaultView && doc.defaultView.frameElement) ||
+          (this.container && this.container.querySelector('iframe'));
+        const fRect = iframe ? iframe.getBoundingClientRect() : { left: 0, top: 0 };
+        rect = {
+          left: fRect.left + aRect.left,
+          top: fRect.top + aRect.top,
+          bottom: fRect.top + aRect.bottom,
+          width: aRect.width,
+          height: aRect.height
+        };
+      } catch (e) { /* ignore */ }
+      const label = String(anchor.textContent || '').trim();
+
+      // 精准滚到指定 #id 所在行并短暂高亮：
+      // 滚动模式下直接操作真正负责滚动的容器（外层 .epub-container 或 iframe），避免手机 WebView
+      // 里对 iframe 内元素调 scrollIntoView 不触发外层滚动；按页模式则定位到目标所在页。
+      const scrollToAnchorInDoc = (targetDoc, id) => {
+        if (!targetDoc || !id) return false;
+        let el = null;
+        try { el = targetDoc.getElementById(id); } catch (e) { /* ignore */ }
+        if (!el) {
+          try {
+            const esc = id.replace(/["\\]/g, '\\$&');
+            el = targetDoc.querySelector('[id="' + esc + '"], a[name="' + esc + '"]');
+          } catch (e) { /* ignore */ }
+        }
+        if (!el) return false;
+        const focusEl = (el.closest && el.closest('aside,li,p,dd,div.footnote,div.note')) || el;
+        let jumped = false;
+        try {
+          if (this.mode === 'page') {
+            if (this.rendition && this.currentSection && this.currentSection.cfiFromElement) {
+              const cfi = this.currentSection.cfiFromElement(focusEl);
+              if (cfi) { this.rendition.display(cfi); jumped = true; }
+            }
+          } else if (this._scrollState) {
+            const s = this._scrollState();
+            if (s && s.el) {
+              const iframe = (targetDoc.defaultView && targetDoc.defaultView.frameElement) ||
+                (this.container && this.container.querySelector('iframe'));
+              const fRect = focusEl.getBoundingClientRect();
+              let relTop = fRect.top;
+              if (s.el !== targetDoc.documentElement && s.el !== targetDoc.body && iframe) {
+                const iRect = iframe.getBoundingClientRect();
+                const sRect = s.el.getBoundingClientRect();
+                relTop = (iRect.top - sRect.top) + fRect.top;
+              }
+              const want = Math.max(0, Math.min(s.max || 0, (s.top || 0) + relTop - Math.round((s.client || 400) * 0.25)));
+              if (typeof s.el.scrollTo === 'function') s.el.scrollTo({ top: want, behavior: 'smooth' });
+              else s.el.scrollTop = want;
+              jumped = true;
+            }
+          }
+        } catch (e) { /* fallback below */ }
+        if (!jumped) {
+          try { focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {
+            try { el.scrollIntoView(); } catch (e2) { /* ignore */ }
+          }
+        }
+        try {
+          const prevBg = focusEl.style.backgroundColor;
+          const prevTr = focusEl.style.transition;
+          focusEl.style.transition = 'background-color .35s ease';
+          focusEl.style.backgroundColor = 'rgba(255, 214, 102, 0.42)';
+          setTimeout(() => {
+            focusEl.style.backgroundColor = prevBg || '';
+            setTimeout(() => { focusEl.style.transition = prevTr || ''; }, 400);
+          }, 1800);
+        } catch (e) { /* ignore */ }
+        return true;
+      };
+
+      const locNow = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const curFile = String(
+        (this.currentSection && this.currentSection.href) ||
+        (locNow && locNow.start && locNow.start.href) ||
+        this.currentHref || ''
+      ).split('#')[0];
+      const curItem = this.currentSection || (this.book && this.book.spine && this.book.spine.get
+        ? (this.book.spine.get(curFile) || null) : null);
+      const curCanonical = (curItem && curItem.canonical) || curFile;
+
+      // 兼容被 epub.js 展开成 http://127.0.0.1/...、file:///... 或 blob:... 的 targetFile
+      let cleanTargetFile = targetFile;
+      if (/^(https?:|blob:|file:)/i.test(cleanTargetFile)) {
+        try { cleanTargetFile = decodeURIComponent(new URL(cleanTargetFile).pathname.replace(/^\/+/, '')); } catch (e) { /* ignore */ }
+      }
+
+      const resolveRelative = (base, rel) => {
+        try {
+          const u = new URL(rel, 'http://epub.local/' + String(base || '').replace(/^\/+/, ''));
+          return decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+        } catch (e) { return normalizeEpubHref(rel); }
+      };
+
+      const baseName = p => String(p || '').split('/').pop().toLowerCase();
+      const isSameFile = !cleanTargetFile ||
+        normalizeEpubHref(resolveRelative(curFile, cleanTargetFile)) === normalizeEpubHref(curFile) ||
+        normalizeEpubHref(cleanTargetFile) === normalizeEpubHref(curFile) ||
+        (curFile && baseName(cleanTargetFile) === baseName(curFile));
+
+      // 情况 1：同文件脚注（优先直接查当前 doc，避免含特殊字符文件名或 file:// 协议误判）
+      const sameDocText = extractFootnoteTextFromDoc(doc, targetId);
+      if (sameDocText) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+        showFootnotePopup({
+          label,
+          text: sameDocText,
+          rect,
+          onJump: () => scrollToAnchorInDoc(doc, targetId)
+        });
+        return true;
+      }
+      if (isSameFile) return false; // 同文件确实抓不到内容，直接放行回原跳转
+
+      // 情况 2：跨文件尾注（结合 epub.js book.resolve/book.load + spine + JSZip 全量路径兜底）
+      if (!this.book) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+
+      const resolvedHref = resolveRelative(curFile, cleanTargetFile);
+      const resolvedCanonical = resolveRelative(curCanonical, cleanTargetFile);
+      const normTarget = normalizeEpubHref(resolvedHref);
+      const targetBase = baseName(cleanTargetFile);
+      const items = (this.book.spine && this.book.spine.spineItems) || [];
+      const matchedSpine = items.find(it => {
+        const ih = normalizeEpubHref(it.href || '');
+        const ic = String(it.canonical || '').replace(/^\/+/, '');
+        return ih === normTarget || ic === resolvedCanonical || ic === resolvedHref ||
+          ic.endsWith('/' + normTarget) || ih.endsWith('/' + normTarget) ||
+          (targetBase && baseName(ih) === targetBase);
+      });
+
+      const jumpHref = (matchedSpine && matchedSpine.href) || resolvedHref;
+      const fallbackJump = () => {
+        try {
+          if (this.rendition && this.rendition.display) {
+            Promise.resolve(this.rendition.display(jumpHref + '#' + targetId)).then(() => {
+              setTimeout(() => {
+                const d = this.contentDocument && this.contentDocument();
+                scrollToAnchorInDoc(d, targetId);
+              }, 160);
+            }).catch(() => {
+              try {
+                Promise.resolve(this.rendition.display(jumpHref)).then(() => {
+                  setTimeout(() => {
+                    const d = this.contentDocument && this.contentDocument();
+                    scrollToAnchorInDoc(d, targetId);
+                  }, 180);
+                });
+              } catch (e2) { /* ignore */ }
+            });
+          }
+        } catch (e) { /* ignore */ }
+      };
+
+      this._fnFileCache = this._fnFileCache || new Map();
+      const cacheKey = (matchedSpine && (matchedSpine.canonical || matchedSpine.href)) || resolvedCanonical || resolvedHref;
+
+      const loadTargetDoc = async () => {
+        if (this._fnFileCache.has(cacheKey)) return this._fnFileCache.get(cacheKey);
+        const parseAny = res => {
+          if (!res) return null;
+          if (res.getElementById) return res;
+          if (typeof res === 'string') return new DOMParser().parseFromString(res, 'text/html');
+          return null;
+        };
+        // 路线 1：epub.js 官方 archive.getText + JSZip 真实路径（最稳，不依赖相对目录猜测）
+        if (this.book.archive && this.book.archive.getText) {
+          const tryPaths = [];
+          if (matchedSpine && matchedSpine.canonical) tryPaths.push('/' + String(matchedSpine.canonical).replace(/^\/+/, ''));
+          if (this.book.resolve) {
+            try {
+              const r1 = this.book.resolve(jumpHref);
+              if (r1) tryPaths.push(r1);
+            } catch (e) { /* ignore */ }
+          }
+          tryPaths.push(
+            '/' + resolvedCanonical.replace(/^\/+/, ''),
+            resolvedCanonical,
+            '/' + resolvedHref.replace(/^\/+/, ''),
+            resolvedHref
+          );
+          // 直接在 JSZip 文件列表里按后缀精确匹配（彻底解决 OPS/、OEBPS/、EPUB/text/ 等任意前缀）
+          const zipFiles = this.book.archive.zip && this.book.archive.zip.files;
+          if (zipFiles) {
+            const keys = Object.keys(zipFiles);
+            const exact = keys.find(k => k.toLowerCase().endsWith('/' + normTarget.toLowerCase()) ||
+              k.toLowerCase() === normTarget.toLowerCase() ||
+              (targetBase && baseName(k) === targetBase));
+            if (exact) tryPaths.unshift('/' + exact.replace(/^\/+/, ''));
+          }
+          for (const p of Array.from(new Set(tryPaths.filter(Boolean)))) {
+            try {
+              const html = await this.book.archive.getText(p);
+              const docObj = parseAny(html);
+              if (docObj) { this._fnFileCache.set(cacheKey, docObj); return docObj; }
+            } catch (e) { /* try next */ }
+          }
+        }
+        // 路线 2：兜底走 book.load（兼容非 zip 展开目录型 EPUB）
+        if (this.book.load) {
+          const loadCandidates = [];
+          if (matchedSpine && matchedSpine.url) loadCandidates.push(matchedSpine.url);
+          if (matchedSpine && matchedSpine.href) loadCandidates.push(matchedSpine.href);
+          loadCandidates.push(resolvedHref, resolvedCanonical);
+          for (const p of Array.from(new Set(loadCandidates.filter(Boolean)))) {
+            try {
+              const docObj = parseAny(await this.book.load(p));
+              if (docObj) { this._fnFileCache.set(cacheKey, docObj); return docObj; }
+            } catch (e) { /* try next */ }
+          }
+        }
+        return null;
+      };
+
+      loadTargetDoc().then(parsed => {
+        const text = parsed ? extractFootnoteTextFromDoc(parsed, targetId) : '';
+        if (!text) { fallbackJump(); return; }
+        showFootnotePopup({ label, text, rect, onJump: fallbackJump });
+      }).catch(fallbackJump);
+      return true;
     }
 
     _watchReadMarks(doc) {
@@ -2414,11 +4206,14 @@
       if (!this._spineHrefs || !this._chapterSpine) return -1;
       const si = this._spineIndexOfHref(href);
       if (si < 0) return -1;
-      // 找最后一个起点 ≤ si 的目录章
+      // 若多个目录项共享同一个 spine（例如同文件内的 h1/h2 锚点小节），
+      // 优先返回第一个匹配项，而不是最后一个；无精确匹配时取最后一个起点 < si 的章。
       let found = -1;
       for (let j = 0; j < this._chapterSpine.length; j++) {
         const s = this._chapterSpine[j];
-        if (s >= 0 && s <= si) found = j; else if (s > si) break;
+        if (s === si) return j;
+        if (s >= 0 && s < si) found = j;
+        else if (s > si) break;
       }
       return found;
     }
@@ -2428,8 +4223,15 @@
       if (!location || !location.start) return;
       const href = normalizeEpubHref(location.start.href);
       const base = href ? href.split('#')[0] : '';
-      // 优先按 spine 顺序归章（覆盖目录里没有入口的章内后续页）
-      let found = this._chapterForHref(base);
+      // 若当前章与落点仍在同一个 spine（点选了同文件内某个锚点小节），保持当前章号不变
+      let found = -1;
+      const curSi = base ? this._spineIndexOfHref(base) : -1;
+      if (curSi >= 0 && this._chapterSpine && this._chapterSpine[this.chapterIndex] === curSi) {
+        found = this.chapterIndex;
+      } else {
+        // 优先按 spine 顺序归章（覆盖目录里没有入口的章内后续页）
+        found = this._chapterForHref(base);
+      }
       if (found < 0 && base) {
         // 目录 href 和 spine href 的 OPF 前缀可能不同（Text/x.xhtml vs OEBPS/Text/x.xhtml），
         // 只做单向 indexOf 会漏配，章节号就一直停在前一章。双向按路径尾部比对。
@@ -2566,14 +4368,21 @@
         // 用 index 优先会把「另一句」拉到 offset，看着像位置越偏越远。
         // 文本是唯一稳定的身份；只有文本找不到（书被换掉）才退回 index。
         const norm = u => (u.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-        let target = units.find(u => norm(u) === anchor.text);
-        if (!target) {
-          // 繁简写法差异：原文与正文一个繁一个简，直接比字符串会失败。归一化后再比，
-          // 命中仍是「同一句」，可以安全用 index/位置校正。
-          if (anchor.text) {
-            const want = canonForMatch(anchor.text);
-            target = units.find(u => canonForMatch(norm(u)) === want);
+        const refIdx = (Number.isFinite(anchor.index) && anchor.index >= 0) ? anchor.index : 0;
+        const pickClosest = pred => {
+          let best = null, bestDist = Infinity;
+          for (let i = 0; i < units.length; i++) {
+            if (pred(units[i])) {
+              const d = Math.abs(i - refIdx);
+              if (d < bestDist) { best = units[i]; bestDist = d; }
+            }
           }
+          return best;
+        };
+        let target = pickClosest(u => norm(u) === anchor.text);
+        if (!target && anchor.text) {
+          const want = canonForMatch(anchor.text);
+          target = pickClosest(u => canonForMatch(norm(u)) === want);
         }
         if (!target) {
           // 冷启动 display(cfi) 偶发落到书开头：此刻 DOM 里根本没有锚点句，
@@ -2739,8 +4548,20 @@
             ? this._lastGood.anchor
             : this._captureAnchor()))
         : null;
-      if (force) {
-        // 记录当前位置（cfi 优先，退而用章节），重建后回到同一处，避免跳回开头。
+      if (force && scroll) {
+        // 滚动模式无需销毁重建整个 iframe：直接原地更新样式、重算高度并按锚点回正，
+        // 毫秒级平滑刷新，彻底消除“松手后闪屏/字错乱/跳来跳去”。
+        this.fitScale();
+        this._syncScrollIframeSize();
+        setTimeout(() => this._syncScrollIframeSize(), 80);
+        if (anchor) this._startRestoreAnchorLoop(anchor, { scrollTop: this._lastGood && this._lastGood.scrollTop, ratio }, 1200);
+        else this._restoreScrollRatio(ratio);
+        try { if (window.readerRenderLocation) window.readerRenderLocation(); } catch (e) { /* ignore */ }
+      } else if (force) {
+        // 按页模式：固定页几何变化必须重建 rendition；重排期间短暂隐藏未排版完的中间帧，
+        // 并用代次序号防止连续点击时旧重建覆盖新重建，避免文字重叠错乱。
+        const gen = (this._layoutGen = (this._layoutGen || 0) + 1);
+        if (this.container) this.container.style.opacity = '0';
         let cfi = null;
         try { const loc = this.rendition && this.rendition.currentLocation(); cfi = loc && loc.start && loc.start.cfi; } catch (e) { /* ignore */ }
         const ch = this.chapterIndex;
@@ -2749,11 +4570,10 @@
           if (cfi) await this.rendition.display(cfi);
           else await this.safeDisplayHref(this.chapters[ch] && this.chapters[ch].href);
         } catch (e) { /* ignore */ }
+        if (gen !== this._layoutGen) return;
+        this.fitScale();
         this.syncChapter();
-        // 字号/行距/边距的松手重建走持续校正（和冷启动同款），不靠 5 个固定延迟点：
-        // 大字号回退到小字号时重排更慢，固定点会漏掉最后一次，留下固定偏差。
-        if (anchor) this._startRestoreAnchorLoop(anchor, { scrollTop: this._lastGood && this._lastGood.scrollTop, ratio }, 2600);
-        else this._restoreScrollRatio(ratio);
+        if (this.container) this.container.style.opacity = '';
         try { if (window.readerRenderLocation) window.readerRenderLocation(); } catch (e) { /* ignore */ }
       } else if (wantW !== this._fixedW || wantH !== this._fixedH) {
         this.rebuildRendition();
@@ -2761,9 +4581,32 @@
         else this._restoreScrollRatio(ratio);
       } else {
         this.fitScale();
+        this._syncScrollIframeSize();
         // 见上：没重建也要把被 epub.js 重排冲掉的位置按锚点拉回来。
         if (scroll && anchor) this._restoreAnchor(anchor);
       }
+    }
+
+    // 滚动模式下拖动页边距或缩放窗口时，epub.js 给 .epub-view / iframe 写死的像素宽高不会立刻
+    // 跟随净内容区变化，导致右侧切字或底部截断。实时同步宽度 100% 并按文档真实高度撑开 iframe。
+    _syncScrollIframeSize() {
+      if (this.destroyed || this.mode === 'page' || !this.container) return;
+      const views = this.container.querySelectorAll('.epub-view');
+      views.forEach(view => {
+        view.style.width = '100%';
+        const iframe = view.querySelector('iframe');
+        if (!iframe) return;
+        iframe.style.width = '100%';
+        try {
+          const doc = iframe.contentDocument;
+          if (!doc || !doc.body) return;
+          const h = Math.max(doc.body.scrollHeight || 0, doc.documentElement ? doc.documentElement.scrollHeight : 0);
+          if (h > 40) {
+            iframe.style.height = h + 'px';
+            view.style.height = h + 'px';
+          }
+        } catch (e) { /* ignore */ }
+      });
     }
 
     // 窗口宽度变化统一入口：window.resize 和 ResizeObserver 会对同一次变化各报一次，
@@ -2874,18 +4717,44 @@
     }
 
     async goToChapter(index) {
-      this.chapterIndex = Math.max(0, Math.min(index, this.chapters.length - 1));
+      const targetIdx = Math.max(0, Math.min(index, this.chapters.length - 1));
+      this.chapterIndex = targetIdx;
       this._followDocTop = null; // 换章后旧文档坐标失效
       window.__ttsFollowUntil = 0; // 换章要允许 epub.js 正常归零到新章开头
       if (window.readerFollowReset) window.readerFollowReset(); // 换章清掉上一章撑出的大框
       const href = this.chapters[this.chapterIndex].href;
+      const hashPos = href ? href.indexOf('#') : -1;
+      const frag = hashPos >= 0 ? href.slice(hashPos + 1) : '';
       await this.safeDisplayHref(href);
+      this.chapterIndex = targetIdx; // 防止同 spine 多锚点章节被 relocated 冲回首项
       // 用户要求（所有格式）：点目录/切章从本章开头读，不按章记住位置。
       // epub.js display 新 spine 通常会回到章首，但滚动容器的 scrollTop 有时会残留，
-      // 这里显式归零（restoreLocation 走 display(cfi) 不经此处，整本书续读位置不受影响）。
+      // 这里显式归零（带 #锚点 时改为滚到目标锚点，不归零回文件顶端）。
       if (this.mode === 'scroll') {
-        const s = this._scrollState();
-        if (s && s.el) this._setScrollProgrammatic(s.el, 0);
+        if (frag) {
+          const scrollToFrag = () => {
+            try {
+              const doc = this.contentDocument && this.contentDocument();
+              if (!doc) return;
+              let el = null;
+              try { el = doc.getElementById(frag) || doc.getElementById(decodeURIComponent(frag)); } catch (e) { /* ignore */ }
+              if (!el) return;
+              const s = this._scrollState();
+              if (s && s.el && s.el !== doc.documentElement && s.el !== doc.body) {
+                const er = el.getBoundingClientRect();
+                const sr = s.el.getBoundingClientRect();
+                this._setScrollProgrammatic(s.el, Math.max(0, s.el.scrollTop + er.top - sr.top - 12));
+              } else if (el.scrollIntoView) {
+                el.scrollIntoView({ block: 'start', behavior: 'auto' });
+              }
+            } catch (e) { /* ignore */ }
+          };
+          scrollToFrag();
+          setTimeout(scrollToFrag, 120);
+        } else {
+          const s = this._scrollState();
+          if (s && s.el) this._setScrollProgrammatic(s.el, 0);
+        }
       }
     }
 
@@ -3001,13 +4870,34 @@
       align();
       requestAnimationFrame(() => requestAnimationFrame(align));
     }
-    nextPage() {
+    async nextPage() {
       if (this.mode !== 'page') { this.scrollByPages(1); return; }
-      this.rendition.next();
+      const before = this._physicalPageIndex();
+      const beforeLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const beforeCfi = beforeLoc && beforeLoc.start && beforeLoc.start.cfi;
+      try {
+        await Promise.race([this.rendition.next(), new Promise(r => setTimeout(r, 1500))]);
+      } catch (e) { /* ignore */ }
+      const afterLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const afterCfi = afterLoc && afterLoc.start && afterLoc.start.cfi;
+      // 某些 EPUB 的首节（如空 nav.xhtml / 封面）上 rendition.next() 会原地不动，兜底直接切到下一个 spine
+      if (beforeCfi === afterCfi && this._spineHrefs && before + 1 < this._spineHrefs.length) {
+        try { await this.safeDisplayHref(this._spineHrefs[before + 1]); } catch (e) { /* ignore */ }
+      }
     }
-    prevPage() {
+    async prevPage() {
       if (this.mode !== 'page') { this.scrollByPages(-1); return; }
-      this.rendition.prev();
+      const before = this._physicalPageIndex();
+      const beforeLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const beforeCfi = beforeLoc && beforeLoc.start && beforeLoc.start.cfi;
+      try {
+        await Promise.race([this.rendition.prev(), new Promise(r => setTimeout(r, 1500))]);
+      } catch (e) { /* ignore */ }
+      const afterLoc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+      const afterCfi = afterLoc && afterLoc.start && afterLoc.start.cfi;
+      if (beforeCfi === afterCfi && this._spineHrefs && before - 1 >= 0) {
+        try { await this.safeDisplayHref(this._spineHrefs[before - 1]); } catch (e) { /* ignore */ }
+      }
     }
     // 滚动模式跨物理 spine 页推进。目录章可能只指向一个极短标题页（例如「第一阶段」），
     // 正文在无目录项的后续 spine 文件里；按目录章跳会把正文整个跳过。这里按 rendition
@@ -3015,18 +4905,30 @@
     // 正文页沿用上一章号，到下一个有目录项的标题页才更新，从而实现「本章内连续滚动」。
     async advanceSection(dir) {
       if (!this.rendition) return false;
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
+      const beforeIdx = this._physicalPageIndex();
       try {
         const nav = dir > 0 ? this.rendition.next() : this.rendition.prev();
-        // epub.js 的 next/prev 在个别 spine 文件（空白页/封面）上可能一直不 resolve。
-        // 上游 turnPage 用 chapterTurning 防重入，一次卡住后所有后续翻页/切章全部失效，
-        // 表现就是「点上下章没反应」。加超时兜底，保证锁一定释放。
+        // epub.js 的 next/prev 在个别 spine 文件（空白页/封面/空nav）上可能原地不动或不 resolve。
         await Promise.race([
           nav,
-          new Promise(resolve => setTimeout(() => resolve(null), 2500))
+          new Promise(resolve => setTimeout(() => resolve(null), 2000))
         ]);
-      } catch (e) { return false; }
+      } catch (e) { /* fallback below */ }
+      // 若 rendition.next/prev 原地卡死未前进，直接按 spine 索引直达下一物理页
+      const targetIdx = beforeIdx + (dir > 0 ? 1 : -1);
+      if (this._physicalPageIndex() === beforeIdx && this._spineHrefs &&
+          targetIdx >= 0 && targetIdx < this._spineHrefs.length) {
+        try {
+          await Promise.race([
+            this.safeDisplayHref(this._spineHrefs[targetIdx]),
+            new Promise(resolve => setTimeout(() => resolve(null), 2500))
+          ]);
+        } catch (e) { return false; }
+      }
       try { this.syncChapter(); } catch (e) { /* ignore */ }
-      return true;
+      return this._physicalPageIndex() !== beforeIdx;
     }
     // 滚动模式的「页」= 一个 XHTML spine 物理文件。按钮「下一页」一次跨一个 spine，
     // 所以总页数就是 spine 数、当前页就是当前 spine 序号：从头按到底的次数与总页数严格对应。
@@ -3037,8 +4939,10 @@
     }
     _physicalPageIndex() {
       // 刚翻页瞬间缓存的 currentHref 可能还是上一页，优先实时读 rendition。
+      // 容器尺寸尚未就绪（宽高为 0）时跳过 currentLocation，避免 epub.js scrolledLocation 除零死循环。
       let href = '';
-      if (this.rendition && this.rendition.currentLocation) {
+      const hasBox = !this.container || (this.container.clientWidth > 0 && this.container.clientHeight > 0);
+      if (hasBox && this.rendition && this.rendition.currentLocation) {
         try {
           const loc = this.rendition.currentLocation();
           href = loc && loc.start && loc.start.href;
@@ -3133,27 +5037,68 @@
       return this.units;
     }
 
-    // 朗读到属于别的 spine 页的句子时，自动把 rendition 翻到那一页。
-    // 用户反馈「朗读到一章第二页不会自动翻，手动点下一页才行」就是缺这一步。
-    async ensureUnitVisible(unit) {
+    // 朗读到属于别的 spine 页的句子时，一步直达那一页（不再逐页翻 8 次造成手机乱飞）。
+    // 返回 true 表示发生了物理页切换，false 表示已在当前页或无需切换。
+    async ensureUnitVisible(unit, isStale) {
       if (!unit) return false;
       const idx = (unit.localIndex !== undefined ? unit.localIndex : unit.index);
-      const doc = this.contentDocument();
-      if (doc && findUnitByText(doc, idx, unit.text)) return true;
-      const want = unit.sectionHref ? normalizeEpubHref(unit.sectionHref).split('#')[0] : '';
-      if (!want || !this._spineHrefs) return false;
-      for (let guard = 0; guard < 8; guard++) {
-        const loc = this.rendition && this.rendition.currentLocation();
-        const cur = normalizeEpubHref((loc && loc.start && loc.start.href) || '').split('#')[0];
-        const ci = this._spineHrefs.indexOf(cur), wi = this._spineHrefs.indexOf(want);
-        if (ci < 0 || wi < 0 || ci === wi) break;
-        const moved = await this.advanceSection(wi > ci ? 1 : -1);
-        if (!moved) return false;
-        await new Promise(resolve => setTimeout(resolve, 120));
-        const d2 = this.contentDocument();
-        if (d2 && findUnitByText(d2, idx, unit.text)) return true;
+      let want = unit.sectionHref ? normalizeEpubHref(unit.sectionHref).split('#')[0] : '';
+      // 若调用方未传 sectionHref（如跳到最后已读），从 _chapterUnits 反查最接近 idx 的同文句所在页
+      if (!want && this._chapterUnits && this._chapterUnits.length) {
+        const cu = this._chapterUnits;
+        const target = canonFind(unit.text);
+        if (cu[idx] && cu[idx].sectionHref && (!target || canonFind(cu[idx].text) === target)) {
+          want = normalizeEpubHref(cu[idx].sectionHref).split('#')[0];
+        } else if (target) {
+          let bestHref = '', bestDist = Infinity;
+          for (let i = 0; i < cu.length; i++) {
+            if (cu[i] && cu[i].sectionHref && canonFind(cu[i].text) === target) {
+              const d = Math.abs(i - (Number.isFinite(idx) ? idx : 0));
+              if (d < bestDist) { bestDist = d; bestHref = cu[i].sectionHref; }
+            }
+          }
+          if (bestHref) want = normalizeEpubHref(bestHref).split('#')[0];
+        }
       }
-      return false;
+      const doc = this.contentDocument();
+      const loc = this.rendition && this.rendition.currentLocation();
+      const cur = normalizeEpubHref((loc && loc.start && loc.start.href) || '').split('#')[0];
+      const ci = this._spineIndexOfHref ? this._spineIndexOfHref(cur) : (this._spineHrefs ? this._spineHrefs.indexOf(cur) : -1);
+      const wi = want ? (this._spineIndexOfHref ? this._spineIndexOfHref(want) : (this._spineHrefs ? this._spineHrefs.indexOf(want) : -1)) : -1;
+      // 同一 spine 内由 highlight 定位，重新 display 同一文件会重置到章首。
+      if (doc && (wi === ci || want === cur)) return false;
+      if (doc && ci < 0 && wi >= 0) {
+        const local = this.globalToLocalIndex(idx, unit.text);
+        if (local >= 0 && findUnitByText(doc, local, unit.text)) return false;
+      }
+      if (wi < 0 || !this._spineHrefs || !this._spineHrefs[wi]) return false;
+      if (isStale && isStale()) return false;
+      // 一步直达目标 spine 页，并清掉旧页的大框与锚点循环
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
+      this._resizeLoopOn = false;
+      if (this._anchorGen) this._anchorGen++;
+      this._anchorUntil = 0;
+      window.__ttsFollowUntil = 0;
+      const targetHref = this._spineHrefs[wi];
+      try {
+        await Promise.race([
+          this.safeDisplayHref(targetHref),
+          new Promise(resolve => setTimeout(resolve, 2500))
+        ]);
+      } catch (e) { return false; }
+      if (isStale && isStale()) return false;
+      try { this.syncChapter(); } catch (e) { /* ignore */ }
+      try { this.prepareContent(); } catch (e) { /* ignore */ }
+      // 等待 iframe 文档就绪（最多 5 帧）
+      for (let i = 0; i < 5; i++) {
+        if (isStale && isStale()) return false;
+        const d2 = this.contentDocument();
+        const l2 = this.globalToLocalIndex ? this.globalToLocalIndex(idx, unit.text) : idx;
+        if (d2 && l2 >= 0 && findUnitByText(d2, l2, unit.text)) break;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      return true;
     }
 
     // DOM 里的 data-tts 是「当前 spine 文件内的序号」，而朗读队列是「整章序号」
@@ -3193,8 +5138,8 @@
       try {
         const doc = this.contentDocument();
         if (doc && doc.body) {
-          const domTexts = Array.prototype.slice.call(doc.querySelectorAll('.tts-unit[data-tts]'))
-            .map(e => canon(e.textContent)).filter(Boolean);
+          const domTexts = groupDomUnits(doc).order
+            .map(g => canon(g.text)).filter(Boolean);
           if (domTexts.length) {
             let found = -1;
             for (let s = 0; s + domTexts.length <= units.length; s++) {
@@ -3291,9 +5236,39 @@
       return out.join('');
     }
 
-    async getChapterText() {
+    async getChapterText(fullChapter = false) {
       const doc = this.contentDocument();
-      return doc && doc.body ? doc.body.innerText : '';
+      const index = this.chapterIndex;
+      const start = this._chapterSpine && this._chapterSpine[index];
+      if (!fullChapter || !(start >= 0) || !this.book) return doc && doc.body ? doc.body.innerText : '';
+      // 手机整章复制按目录边界取文本，既包含跨文件的后续页，也避免复制同文件的下一章。
+      const anchor = ch => decodeURIComponent(String(ch && ch.href || '').split('#')[1] || '');
+      const firstId = anchor(this.chapters[index]);
+      let end = this._spineHrefs.length, endId = '';
+      for (let i = index + 1; i < this._chapterSpine.length; i++) {
+        const pos = this._chapterSpine[i];
+        if (pos < start) continue;
+        const id = anchor(this.chapters[i]);
+        if (pos === start && (!id || id === firstId)) continue;
+        end = pos + (id ? 1 : 0);
+        endId = id;
+        break;
+      }
+      if (end === start + 1 && !firstId && !endId && doc && doc.body) return doc.body.innerText;
+      const parts = [];
+      for (let i = start; i < end; i++) {
+        const raw = await this.book.load(this._spineHrefs[i].split('#')[0]);
+        const page = raw && raw.body ? raw : new DOMParser().parseFromString(String(raw), 'application/xhtml+xml');
+        const range = page.createRange();
+        range.selectNodeContents(page.body);
+        if (i === start && firstId) range.setStartBefore(page.getElementById(firstId));
+        if (i === end - 1 && endId) range.setEndBefore(page.getElementById(endId));
+        const content = range.cloneContents();
+        content.querySelectorAll('script,style,noscript,[hidden]').forEach(el => el.remove());
+        content.querySelectorAll('p,div,li,h1,h2,h3,h4,h5,h6,br,tr,blockquote').forEach(el => el.after('\n'));
+        parts.push(content.textContent.trim());
+      }
+      return parts.filter(Boolean).join('\n\n');
     }
 
     async getUnitsForChapter(index) {
@@ -3359,10 +5334,14 @@
       const doc = this.contentDocument();
       if (!doc) return;
       clearHighlights(doc);
-      const el = findUnitByText(doc, index, text);
+      // 必须先将整章序号换算成当前 spine 页内序号，否则多 spine 章里重复句会闪到后面同文句！
+      const local = this.globalToLocalIndex ? this.globalToLocalIndex(index, text) : index;
+      if (typeof local === 'number' && local < 0) return;
+      const el = findUnitByText(doc, local, text);
       if (!el) return;
-      el.classList.add('active');
-      activeSpeechText = text || el.textContent || '';
+      setUnitClass(doc, el, 'active', true);
+      activeSpeechText = text || getUnitText(doc, el.dataset.tts) || el.textContent || '';
+      activeSpeechIndex = Number(el.dataset.tts);
       this._crossPages = null;
       this._epubBasePage = null;
       if (this.mode === 'page') {
@@ -3405,9 +5384,14 @@
         // 可滚动祖先，scrollIntoView 会连带滚多层，看着像来回跳。
         // 这里只滚真正承载滚动的那一个容器。句子已在视口内时按相邻两句的位移相对滚，
         // 保留用户手动调出来的屏幕位置；不在视口内才带回上方约 1/4 的起读位置。
+        // 终止可能残留的恢复/重排锚点循环，防止与朗读跟句互抢 scrollTop
+        this._resizeLoopOn = false;
+        if (this._anchorGen) this._anchorGen++;
+        this._anchorUntil = 0;
         const s = this._scrollState();
-        if (s && s.el && s.max > 2) {
-          const frame = this.container && this.container.querySelector('iframe');
+        if (s && s.el && s.client > 0) {
+          const frames = this.container ? Array.from(this.container.querySelectorAll('iframe')) : [];
+          const frame = frames.find(f => { try { return f.contentDocument === doc; } catch (e) { return false; } }) || frames[0] || null;
           const fd = frame ? frame.contentDocument : null;
           const de = fd && (fd.scrollingElement || fd.documentElement);
           const elRect = el.getBoundingClientRect();
@@ -3425,15 +5409,18 @@
           const rebase = !!window.__readerTtsRebase;
           window.__readerTtsRebase = false;
           const next = followSentenceScroll({
+            owner: this, scroller: s.el,
             s, rel, elHeight: elRect.height * scale,
             lift: window.__readerFollowLift || 0, head: window.__readerFollowHead || 0,
             prevTop: this._followDocTop, prevRel: this._followRel, prevChapter: this._followChapter,
             chapter: this.chapterIndex, instant, rebase,
             setTop: t => {
-              // 跟句滚动前开启保护窗：epub.js 随后 setLayout 的 scrollTo(0) 会被
-              // unlockIframes 里的包装忽略，不让刚滚到的位置弹回章首。
+              // 跟句滚动前开启保护窗 + 程序化滚动标记，避免触发 readerOnScroll 反写进度
               window.__ttsFollowUntil = Date.now() + 2500;
+              this._settingScroll = true;
+              clearTimeout(this._followScrollTimer);
               this._setScrollTop(s.el, t);
+              this._followScrollTimer = setTimeout(() => { this._settingScroll = false; }, 120);
             },
             setLift: v => window.readerFollowLift(v),
             setHead: v => window.readerFollowHead(v)
@@ -3441,9 +5428,8 @@
           this._followDocTop = next.anchored ? next.docTop : null;
           this._followRel = next.rel;
           this._followChapter = next.chapter;
-        } else {
-          el.scrollIntoView({ block: 'start', behavior: 'auto' });
         }
+        // s.max <= 2 时说明短页无需滚动，绝不调用 el.scrollIntoView 以免触发多层祖先容器乱跳。
       }
     }
 
@@ -3467,44 +5453,107 @@
       if (!Number.isFinite(globalIndex)) return globalIndex;
       const doc = this.contentDocument();
       if (!doc) return globalIndex;
-      const units = (this._chapterUnits && this._chapterUnits.length) ? this._chapterUnits : (this.units || []);
+      const hasFullChapter = !!(this._chapterUnits && this._chapterUnits.length);
+      const units = hasFullChapter ? this._chapterUnits : (this.units || []);
       if (!units.length) return globalIndex;
-      const canon = s => canonForMatch(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
-      // 缓存键用数组/文档引用，不用序号：章切换会换 units，spine 翻页会换 iframe doc，
-      // 引用一变就自动重建；同章同页反复调用直接命中。
+      // 按文本记录整章内「全部」出现位置（数组），重复句按离 globalIndex 最近选取，绝不永远跳首个！
       if (!this._gilCache || this._gilCache.units !== units) {
-        const map = new Map();
+        const byText = new Map();
         for (let i = 0; i < units.length; i++) {
-          const k = canon(units[i].text);
-          if (k && !map.has(k)) map.set(k, i);
+          const k = canonFind(units[i].text);
+          if (!k) continue;
+          if (!byText.has(k)) byText.set(k, []);
+          byText.get(k).push(i);
         }
-        this._gilCache = { units, doc: null, base: -1, map };
+        this._gilCache = { units, doc: null, base: -1, pageLen: 0, byText };
       }
       const cache = this._gilCache;
+      // 整章队列尚未就绪（退回当前页 this.units）时，不能用 globalIndex - 0 直接判越界，
+      // 否则多 spine 章的第 2 页及以后已读记录全被判成 -1 丢失。优先按文本在当前页精准匹配。
+      if (!hasFullChapter) {
+        const target = canonFind(text);
+        if (target && cache.byText.has(target)) {
+          const hits = cache.byText.get(target);
+          let best = hits[0], bestDist = Infinity;
+          for (let k = 0; k < hits.length; k++) {
+            const d = Math.abs(hits[k] - globalIndex);
+            if (d < bestDist) { bestDist = d; best = hits[k]; }
+          }
+          return best;
+        }
+        if (target && target.length >= 20) {
+          for (let i = 0; i < units.length; i++) {
+            const u = canonFind(units[i].text);
+            if (u && (u.startsWith(target) || target.startsWith(u))) return i;
+          }
+        }
+        if (globalIndex >= 0 && globalIndex < units.length) return globalIndex;
+        return -1;
+      }
       if (cache.doc !== doc) {
-        const first = doc.querySelector('.tts-unit[data-tts="0"]');
-        const t = first ? canon(first.textContent) : '';
-        cache.base = t && cache.map.has(t) ? cache.map.get(t) : -1;
+        let base = -1, pageLen = 0;
+        // 优先用当前 spine href 在 _chapterUnits 里精确找本页起始 base 与长度
+        const loc = this.rendition && this.rendition.currentLocation && this.rendition.currentLocation();
+        const curHref = normalizeEpubHref((loc && loc.start && loc.start.href) || this.currentHref || '').split('#')[0];
+        const hrefMatch = (a, b) => !!a && !!b && (a === b || a.endsWith('/' + b) || b.endsWith('/' + a));
+        if (curHref) {
+          for (let i = 0; i < units.length; i++) {
+            const uh = normalizeEpubHref((units[i] && units[i].sectionHref) || '').split('#')[0];
+            if (hrefMatch(uh, curHref)) {
+              if (base < 0) base = i;
+              pageLen++;
+            } else if (base >= 0) {
+              break;
+            }
+          }
+        }
+        if (base < 0) {
+          const grouped = groupDomUnits(doc);
+          const firstText = grouped.order.length ? grouped.order[0].text : '';
+          const t = firstText ? canonFind(firstText) : '';
+          const arr = t && cache.byText.get(t);
+          base = (arr && arr.length) ? arr[0] : -1;
+          pageLen = grouped.order.length;
+        }
+        cache.base = base;
+        cache.pageLen = pageLen;
         cache.doc = doc;
       }
-      const target = canon(text);
-      // 有精确文本时，直接在整章队列里找这句的整章序号，再减当前页 base
-      if (target && cache.map.has(target)) {
-        const i = cache.map.get(target);
-        return cache.base >= 0 ? Math.max(0, i - cache.base) : globalIndex;
+      if (cache.base < 0) return globalIndex;
+      const target = canonFind(text);
+      let gIdx = globalIndex;
+      if (units[globalIndex] && (!target || canonFind(units[globalIndex].text) === target)) {
+        gIdx = globalIndex;
+      } else if (target && cache.byText.has(target)) {
+        const hits = cache.byText.get(target);
+        let best = hits[0], bestDist = Infinity;
+        for (let k = 0; k < hits.length; k++) {
+          const d = Math.abs(hits[k] - globalIndex);
+          if (d < bestDist) { bestDist = d; best = hits[k]; }
+        }
+        gIdx = best;
+      } else if (target && target.length >= 20) {
+        // 兼容旧记录被 200 字截断导致精确匹配失败的长句：在当前页范围内做前缀兜底
+        const end = cache.pageLen > 0 ? Math.min(units.length, cache.base + cache.pageLen) : units.length;
+        for (let i = cache.base; i < end; i++) {
+          const u = canonFind(units[i].text);
+          if (u && (u.startsWith(target) || target.startsWith(u))) { gIdx = i; break; }
+        }
       }
-      const base = cache.base;
-      return base >= 0 ? Math.max(0, globalIndex - base) : globalIndex;
+      const local = gIdx - cache.base;
+      // 不在当前 spine 页范围内时明确返回 -1（绝不夹成 0，避免误标/误高亮当前页的重复句）
+      if (local < 0 || (cache.pageLen > 0 && local >= cache.pageLen)) return -1;
+      return local;
     }
 
     // 当前页 data-tts=0 那句对应整章队列里的序号（base）。
     _currentPageBase() {
       const doc = this.contentDocument();
       if (!doc) return -1;
-      const first = doc.querySelector('.tts-unit[data-tts="0"]');
-      if (!first) return -1;
+      const firstText = getUnitText(doc, 0);
+      if (!firstText) return -1;
       const canon = s => canonForMatch(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
-      const t = canon(first.textContent);
+      const t = canon(firstText);
       if (!t) return -1;
       const units = (this._chapterUnits && this._chapterUnits.length) ? this._chapterUnits : (this.units || []);
       for (let i = 0; i < units.length; i++) {
@@ -3616,6 +5665,8 @@
 
     async restoreLocation(location) {
       if (!location) return;
+      if (window.readerFollowReset) window.readerFollowReset();
+      this._followDocTop = null;
       const nextChapter = Math.max(0, Math.min(location.chapter || 0, this.chapters.length - 1));
       if (nextChapter !== this.chapterIndex) this._chapterUnits = null;
       this.chapterIndex = nextChapter;
@@ -3662,7 +5713,208 @@
       this.allUnits = null;
       this.holders = {};
       this.observer = null;
-      this.scale = 1.25;
+      this.resizeObs = null;
+      this.toolbarEl = null;
+      this.prefs = this._loadPrefs();
+      this.scale = this.prefs.scale || 1.4;
+    }
+
+    _loadPrefs() {
+      const def = { crop: false, invert: true, reflow: false, scale: 1.4 };
+      try {
+        const raw = JSON.parse(localStorage.getItem('reader.pdfPrefs.v1') || 'null');
+        if (raw && typeof raw === 'object') return Object.assign(def, raw);
+      } catch (e) { /* ignore */ }
+      return def;
+    }
+
+    _savePrefs() {
+      try { localStorage.setItem('reader.pdfPrefs.v1', JSON.stringify(this.prefs)); } catch (e) { /* ignore */ }
+    }
+
+    _ensureToolbar() {
+      if (!this.viewport) return;
+      const host = this.viewport.parentElement || this.viewport;
+      let bar = host.querySelector('.pdf-float-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'pdf-float-bar';
+        bar.innerHTML =
+          '<button type="button" class="pdf-tb-btn" data-act="crop" title="自动裁剪页面四周白边">切白边</button>' +
+          '<button type="button" class="pdf-tb-btn" data-act="invert" title="深色主题下自动智能反色护眼">智能反色</button>' +
+          '<button type="button" class="pdf-tb-btn" data-act="reflow" title="提取文字按流式排版重排（适合手机）">文本重排</button>' +
+          '<span class="pdf-tb-sep"></span>' +
+          '<button type="button" class="pdf-tb-btn" data-act="zoom-out" title="缩小">−</button>' +
+          '<button type="button" class="pdf-tb-btn" data-act="zoom-in" title="放大">+</button>';
+        bar.addEventListener('click', e => {
+          const btn = e.target && e.target.closest ? e.target.closest('.pdf-tb-btn') : null;
+          if (!btn) return;
+          e.stopPropagation();
+          const act = btn.dataset.act;
+          if (act === 'crop') {
+            this.prefs.crop = !this.prefs.crop;
+            this._savePrefs();
+            this._syncToolbar();
+            this.applyLayout();
+          } else if (act === 'invert') {
+            this.prefs.invert = !this.prefs.invert;
+            this._savePrefs();
+            this._syncToolbar();
+            this._applyInvertClass();
+          } else if (act === 'reflow') {
+            this.prefs.reflow = !this.prefs.reflow;
+            this._savePrefs();
+            this._syncToolbar();
+            this.applyLayout();
+          } else if (act === 'zoom-out') {
+            this.scale = Math.max(0.8, Number((this.scale - 0.2).toFixed(2)));
+            this.prefs.scale = this.scale;
+            this._savePrefs();
+            this.applyLayout();
+          } else if (act === 'zoom-in') {
+            this.scale = Math.min(2.8, Number((this.scale + 0.2).toFixed(2)));
+            this.prefs.scale = this.scale;
+            this._savePrefs();
+            this.applyLayout();
+          }
+        });
+        host.insertBefore(bar, host.firstChild);
+      }
+      this.toolbarEl = bar;
+      this._syncToolbar();
+    }
+
+    _syncToolbar() {
+      if (!this.toolbarEl) return;
+      const setOn = (act, on) => {
+        const b = this.toolbarEl.querySelector('[data-act="' + act + '"]');
+        if (b) b.classList.toggle('active', !!on);
+      };
+      setOn('crop', this.prefs.crop);
+      setOn('invert', this.prefs.invert);
+      setOn('reflow', this.prefs.reflow);
+    }
+
+    _applyInvertClass() {
+      if (!this.container) return;
+      this.container.classList.toggle('pdf-smart-invert', !!this.prefs.invert);
+    }
+
+    _detectCropBox(canvas) {
+      const w = canvas.width, h = canvas.height;
+      if (w < 80 || h < 80) return null;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      let img;
+      try { img = ctx.getImageData(0, 0, w, h).data; } catch (e) { return null; }
+      const step = 4;
+      let minX = w, minY = h, maxX = 0, maxY = 0;
+      for (let y = 0; y < h; y += step) {
+        const row = y * w * 4;
+        for (let x = 0; x < w; x += step) {
+          const i = row + x * 4;
+          const a = img[i + 3];
+          if (a < 10) continue;
+          // 非纯白像素视为有效内容（阈值 242 过滤轻微扫描底噪）
+          if (img[i] < 242 || img[i + 1] < 242 || img[i + 2] < 242) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX <= minX + 20 || maxY <= minY + 20) return null;
+      const pad = Math.round(Math.min(w, h) * 0.025);
+      const cx = Math.max(0, minX - pad);
+      const cy = Math.max(0, minY - pad);
+      const cw = Math.min(w - cx, (maxX - minX) + pad * 2);
+      const ch = Math.min(h - cy, (maxY - minY) + pad * 2);
+      // 如果几乎没裁掉多少（<4%），直接保持原图
+      if (cw > w * 0.96 && ch > h * 0.96) return null;
+      return { x: cx, y: cy, w: cw, h: ch };
+    }
+
+    _buildTextLayer(content, viewport, crop, boxEl) {
+      if (!content || !Array.isArray(content.items) || !content.items.length) return;
+      const layer = document.createElement('div');
+      layer.className = 'pdf-text-layer';
+      const baseW = crop ? crop.w : viewport.width;
+      const baseH = crop ? crop.h : viewport.height;
+      const offX = crop ? crop.x : 0;
+      const offY = crop ? crop.y : 0;
+      const util = window.pdfjsLib && window.pdfjsLib.Util;
+
+      const frag = document.createDocumentFragment();
+      content.items.forEach(item => {
+        if (!item || !item.str || !item.transform) return;
+        const tx = util ? util.transform(viewport.transform, item.transform) : item.transform;
+        const fontHeight = Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12;
+        const x = tx[4] - offX;
+        const y = tx[5] - fontHeight * 0.85 - offY;
+        if (x + (item.width * viewport.scale || 20) < 0 || x > baseW) return;
+        if (y + fontHeight < 0 || y > baseH) return;
+        const span = document.createElement('span');
+        span.textContent = item.str;
+        span.style.left = ((x / baseW) * 100).toFixed(4) + '%';
+        span.style.top = ((y / baseH) * 100).toFixed(4) + '%';
+        span.dataset.fh = String(fontHeight);
+        if (item.width > 0) {
+          span.dataset.fw = String(item.width * viewport.scale);
+        }
+        const angle = Math.atan2(tx[1], tx[0]);
+        if (Math.abs(angle) > 0.02) {
+          span.style.transform = 'rotate(' + angle.toFixed(4) + 'rad)';
+        }
+        frag.appendChild(span);
+      });
+      layer.appendChild(frag);
+      boxEl.appendChild(layer);
+
+      const syncScale = () => {
+        const curW = boxEl.clientWidth || baseW;
+        const ratio = curW / baseW;
+        layer.querySelectorAll('span').forEach(sp => {
+          const fh = Number(sp.dataset.fh || 12);
+          sp.style.fontSize = Math.max(6, fh * ratio).toFixed(2) + 'px';
+          if (sp.dataset.fw) {
+            sp.style.width = (Number(sp.dataset.fw) * ratio).toFixed(2) + 'px';
+          }
+        });
+      };
+      requestAnimationFrame(syncScale);
+      if (window.ResizeObserver) {
+        if (!this.resizeObs) {
+          this.resizeObs = new ResizeObserver(entries => {
+            entries.forEach(en => {
+              if (en.target && typeof en.target._syncPdfText === 'function') en.target._syncPdfText();
+            });
+          });
+        }
+        boxEl._syncPdfText = syncScale;
+        this.resizeObs.observe(boxEl);
+      }
+    }
+
+    _buildReflowParas(content) {
+      const text = pdfTextInReadingOrder(content);
+      const rawLines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const paras = [];
+      let buf = '';
+      for (let i = 0; i < rawLines.length; i++) {
+        const line = rawLines[i];
+        if (!buf) {
+          buf = line;
+        } else if (/[。！？.!?：:”"」』）)\]]$/.test(buf) || line.length < 18) {
+          paras.push(buf);
+          buf = line;
+        } else {
+          // 中英文拼接：英文词之间补空格，中文直接接
+          const needSpace = /[A-Za-z0-9]$/.test(buf) && /^[A-Za-z0-9]/.test(line);
+          buf += (needSpace ? ' ' : '') + line;
+        }
+      }
+      if (buf) paras.push(buf);
+      return { text, paras };
     }
 
     async init() {
@@ -3686,10 +5938,14 @@
 
     applyLayout() {
       if (!this.container) return;
-      this.container.className = this.mode === 'page' ? 'pdf-page' : 'pdf-scroll';
+      this._ensureToolbar();
+      this.container.className = (this.mode === 'page' ? 'pdf-page' : 'pdf-scroll') +
+        (this.prefs.reflow ? ' pdf-reflow-mode' : '');
+      this._applyInvertClass();
       this.container.innerHTML = '';
       this.holders = {};
       if (this.observer) { this.observer.disconnect(); this.observer = null; }
+      if (this.resizeObs) { this.resizeObs.disconnect(); this.resizeObs = null; }
       this.viewport.style.overflowY = 'auto';
       if (this.mode === 'page') {
         this.renderPage(this.page, this.container);
@@ -3699,7 +5955,7 @@
           const holder = document.createElement('div');
           holder.className = 'pdf-holder';
           holder.dataset.page = String(n);
-          holder.style.minHeight = '320px';
+          holder.style.minHeight = this.prefs.reflow ? '120px' : '320px';
           this.holders[n] = holder;
           fragment.appendChild(holder);
         }
@@ -3721,20 +5977,82 @@
     async renderPage(number, target) {
       if (!this.pdf || number < 1 || number > this.pageCount) return;
       const page = await this.pdf.getPage(number);
+      const content = await page.getTextContent();
+
+      // 1) 文本重排模式：把 PDF 抽取为流式自然段，继承阅读器字号/行距/主题，且带 tts-unit 朗读标记
+      if (this.prefs.reflow) {
+        const { text, paras } = this._buildReflowParas(content);
+        target.innerHTML = '';
+        const wrap = document.createElement('div');
+        wrap.className = 'pdf-reflow-page';
+        const badge = document.createElement('div');
+        badge.className = 'pdf-reflow-badge';
+        badge.textContent = '第 ' + number + ' / ' + this.pageCount + ' 页（文本重排）';
+        wrap.appendChild(badge);
+        if (!paras.length) {
+          const empty = document.createElement('div');
+          empty.className = 'pdf-reflow-empty';
+          empty.textContent = '这一页可能是纯扫描图片，未检测到可重排文字，可关闭「文本重排」查看原版。';
+          wrap.appendChild(empty);
+        } else {
+          const units = [];
+          paras.forEach(para => {
+            const p = document.createElement('p');
+            const sentences = splitSentences(para);
+            sentences.forEach((sentence, si) => {
+              const span = document.createElement('span');
+              span.className = 'tts-unit';
+              span.dataset.index = String(units.length);
+              span.textContent = sentence;
+              p.appendChild(span);
+              units.push({
+                text: sentence, rawText: sentences.raw && sentences.raw[si],
+                index: units.length, chapter: number - 1, page: number
+              });
+            });
+            wrap.appendChild(p);
+          });
+          if (number === this.page && this.mode === 'page') {
+            this.pageText = text;
+            this.units = units;
+            tagLegacyUnits(this.units, text);
+          }
+        }
+        target.appendChild(wrap);
+        applyPrebuiltDone(target);
+        return;
+      }
+
+      // 2) 原版页面模式：Canvas + 可选自动切白边 + 透明可选中文本层
       const viewport = page.getViewport({ scale: this.scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      canvas.style.maxWidth = '100%';
-      canvas.style.height = 'auto';
-      const context = canvas.getContext('2d');
-      await page.render({ canvasContext: context, viewport }).promise;
+      const rawCanvas = document.createElement('canvas');
+      rawCanvas.width = Math.floor(viewport.width);
+      rawCanvas.height = Math.floor(viewport.height);
+      const rawCtx = rawCanvas.getContext('2d');
+      await page.render({ canvasContext: rawCtx, viewport }).promise;
+
+      let finalCanvas = rawCanvas;
+      let crop = null;
+      if (this.prefs.crop) {
+        crop = this._detectCropBox(rawCanvas);
+        if (crop) {
+          const cropped = document.createElement('canvas');
+          cropped.width = crop.w;
+          cropped.height = crop.h;
+          cropped.getContext('2d').drawImage(rawCanvas, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h);
+          finalCanvas = cropped;
+        }
+      }
+
+      finalCanvas.className = 'pdf-canvas';
+      const box = document.createElement('div');
+      box.className = 'pdf-page-box';
+      box.appendChild(finalCanvas);
+      this._buildTextLayer(content, viewport, crop, box);
+
       target.innerHTML = '';
-      target.appendChild(canvas);
+      target.appendChild(box);
       if (number === this.page && this.mode === 'page') {
-        const content = await page.getTextContent();
-        // 按视觉位置拼文本：居中小标题即使最后绘制，也会回到正文对应位置，
-        // 朗读顺序严格「从上到下、从左到右」，不会先读下面再回头读标题。
         const text = pdfTextInReadingOrder(content);
         this.pageText = text;
         const sentences = splitSentences(text);
@@ -3895,7 +6213,7 @@
         const units = await this.ensureAllUnits();
         const unit = units[index];
         const holder = unit && this.holders[unit.page];
-        if (holder) holder.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        if (holder) holder.scrollIntoView({ block: 'center', behavior: 'auto' });
       }
       // PDF 没有统一的 highlight 清蓝入口：读完的句子不再自己清 active，
       // 这里换句时统一清掉旧蓝，避免整章句子越读越蓝。
@@ -3934,7 +6252,11 @@
 
     destroy() {
       if (this.observer) this.observer.disconnect();
+      if (this.resizeObs) this.resizeObs.disconnect();
+      if (this.toolbarEl && this.toolbarEl.parentNode) this.toolbarEl.parentNode.removeChild(this.toolbarEl);
       this.observer = null;
+      this.resizeObs = null;
+      this.toolbarEl = null;
       this.container = null;
       this.viewport = null;
     }
@@ -4102,34 +6424,131 @@
       this.units = [];
       const body = this.container.querySelector('.mobi-body');
       if (!body) return;
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-          const parent = node.parentElement;
-          if (!parent || /^(script|style)$/i.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
-          return NodeFilter.FILTER_ACCEPT;
-        }
-      });
-      const nodes = [];
-      while (walker.nextNode()) nodes.push(walker.currentNode);
-      mergeIsolatedSymbols(nodes).forEach(node => {
-        const sentences = splitSentences(node.nodeValue);
-        if (!sentences.length) return;
-        const frag = document.createDocumentFragment();
-        const unitStart = this.units.length;
-        sentences.forEach((sentence, si) => {
-          const span = document.createElement('span');
-          span.className = 'tts-unit';
-          span.setAttribute('data-tts', String(this.units.length));
-          span.textContent = sentence;
-          this.units.push({ text: sentence, rawText: sentences.raw && sentences.raw[si],
-            index: this.units.length, chapter: this.chapterIndex });
-          frag.appendChild(span);
-        });
-        tagLegacyUnits(this.units.slice(unitStart), node.nodeValue);
-        node.parentNode.replaceChild(frag, node);
+      collectTextGroups(body).forEach(group => {
+        wrapTextGroupWithUnits(document, group, this.units, this.chapterIndex, false);
       });
       applyPrebuiltDone(this.container);
+      // MOBI/HTML 同章注释点击也支持就地弹浮窗
+      if (!body.dataset.fnTapHook) {
+        body.dataset.fnTapHook = '1';
+        // MOBI 注释：正文角标是 <a href="filepos:N">〔1〕</a>（可能在 sup/small/font 内），
+        // 尾注可能在当前章末尾，也可能在跨章的「本章注释」独立章节中（如《罪与罚》）。
+        // 优先用 filepos 字节偏移定位目标 spine 章节，再按标号+回链偏移精准提取注释正文。
+        const noteLabel = s => {
+          const t = String(s || '').trim();
+          return /^[\[〔（(]?\d{1,3}[\]〕）)]?$/.test(t) ? t : '';
+        };
+        const extractNoteFromDoc = (rootDoc, excludeEl, label, curRange) => {
+          const links = Array.prototype.slice.call(rootDoc.querySelectorAll('a[href^="filepos:"]'));
+          let fallback = '';
+          for (const cand of links) {
+            if (cand === excludeEl || (cand.closest && cand.closest('sup'))) continue;
+            if (noteLabel(cand.textContent) !== label) continue;
+            const p = cand.closest ? cand.closest('p,div,li') : null;
+            if (!p) continue;
+            let text = String(p.textContent || '').trim();
+            const li = text.indexOf(label);
+            if (li >= 0) text = text.slice(li + label.length).trim();
+            if (text.length < 2) continue;
+            // 若目标注释章内有多组 〔1〕，优先匹配回链 filepos 落在当前章偏移范围内的那条
+            if (curRange) {
+              const backPos = Number(String(cand.getAttribute('href') || '').slice(8));
+              if (Number.isFinite(backPos) && backPos >= curRange.start && backPos <= curRange.end) {
+                return text;
+              }
+            }
+            if (!fallback) fallback = text;
+          }
+          return fallback;
+        };
+        body.addEventListener('click', event => {
+          const a = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+          if (!a) return;
+          const href = String(a.getAttribute('href') || '').trim();
+          // MOBI 的 filepos: 角标（如上海译文《罪与罚》的 〔1〕）
+          if (href.indexOf('filepos:') === 0) {
+            const label = noteLabel(a.textContent);
+            if (!label) return;
+            const inSup = !!(a.closest && a.closest('sup,small'));
+            const isSmallFont = !!(a.querySelector && a.querySelector('font[size="1"]'));
+            // 排除尾注段落开头的回链（回链不在 sup 内且紧跟注释正文）
+            const parentBlock = a.closest ? a.closest('p,div,li') : null;
+            const blockText = parentBlock ? String(parentBlock.textContent || '').trim() : '';
+            const isBackNote = !inSup && !isSmallFont && blockText.indexOf(label) === 0 && blockText.length > label.length + 4;
+            if (isBackNote) return;
+            if (!inSup && !isSmallFont && !/^[\[〔（(]\d{1,3}[\]〕）)]$/.test(label)) return;
+            event.preventDefault();
+            event.stopPropagation();
+
+            const fileposNum = Number(href.slice(8));
+            const spine = (this.mobi && this.mobi.getSpine) ? (this.mobi.getSpine() || []) : [];
+            const curCh = this.chapters[this.chapterIndex];
+            const curSpine = spine.find(s => s && curCh && s.id === curCh.id) || null;
+            const curRange = curSpine ? { start: Number(curSpine.start || 0), end: Number(curSpine.end || 0) } : null;
+            let targetSpine = null;
+            if (Number.isFinite(fileposNum) && spine.length) {
+              targetSpine = spine.find(s => s && Number(s.start) <= fileposNum && fileposNum < Number(s.end)) ||
+                spine.find(s => s && Number(s.end) > fileposNum) || null;
+            }
+            const isSameChapter = !targetSpine || (curCh && targetSpine.id === curCh.id);
+            let text = '';
+            if (isSameChapter) {
+              text = extractNoteFromDoc(document, a, label, curRange);
+            }
+            if (!text && targetSpine) {
+              const targetHtml = this.loadChapterHtml({ id: targetSpine.id, html: targetSpine.text });
+              if (targetHtml) {
+                const targetDoc = new DOMParser().parseFromString(targetHtml, 'text/html');
+                text = extractNoteFromDoc(targetDoc, null, label, curRange);
+              }
+            }
+            if (!text && !isSameChapter) {
+              text = extractNoteFromDoc(document, a, label, curRange);
+            }
+            if (!text) return; // 是角标但没配到正文：只拦掉乱跳，不弹空窗
+            const jumpTarget = () => {
+              if (!isSameChapter && targetSpine) {
+                const targetIdx = this.chapters.findIndex(c => c && c.id === targetSpine.id);
+                if (targetIdx >= 0) {
+                  Promise.resolve(this.goToChapter(targetIdx)).then(() => {
+                    setTimeout(() => {
+                      const links = Array.prototype.slice.call(document.querySelectorAll('a[href^="filepos:"]'));
+                      const target = links.find(x => !(x.closest && x.closest('sup')) && noteLabel(x.textContent) === label);
+                      if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 80);
+                  });
+                  return;
+                }
+              }
+              const links = Array.prototype.slice.call(document.querySelectorAll('a[href^="filepos:"]'));
+              const target = links.find(x => x !== a && !(x.closest && x.closest('sup')) && noteLabel(x.textContent) === label);
+              if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            };
+            showFootnotePopup({
+              label: String(a.textContent || '').trim(),
+              text,
+              rect: a.getBoundingClientRect(),
+              onJump: jumpTarget
+            });
+            return;
+          }
+          if (!isFootnoteAnchor(a)) return;
+          const id = decodeURIComponent(href.slice(href.indexOf('#') + 1));
+          const text = extractFootnoteTextFromDoc(document, id);
+          if (!text) return;
+          event.preventDefault();
+          event.stopPropagation();
+          showFootnotePopup({
+            label: String(a.textContent || '').trim(),
+            text,
+            rect: a.getBoundingClientRect(),
+            onJump: () => {
+              const el = document.getElementById(id);
+              if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+          });
+        });
+      }
     }
 
     async getChapterText() {
@@ -4159,17 +6578,347 @@
     }
   }
 
+  /* ---------------- Markdown / HTML / DOCX ---------------- */
+  function sanitizeRichHtml(rawHtml) {
+    const doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+    doc.querySelectorAll('script,style,noscript,iframe,object,embed,link,meta').forEach(el => el.remove());
+    doc.querySelectorAll('*').forEach(el => {
+      Array.prototype.slice.call(el.attributes || []).forEach(attr => {
+        const name = attr.name.toLowerCase();
+        const val = String(attr.value || '').trim();
+        if (name.indexOf('on') === 0) el.removeAttribute(attr.name);
+        else if ((name === 'href' || name === 'src') && /^javascript:/i.test(val)) el.removeAttribute(attr.name);
+      });
+    });
+    return doc.body ? doc.body.innerHTML : '';
+  }
+
+  function mdInline(text) {
+    let s = escapeHtml(text);
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
+      if (/^javascript:/i.test(url)) return '';
+      return '<img src="' + url + '" alt="' + alt + '">';
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      if (/^javascript:/i.test(url)) return label;
+      return '<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>';
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    return s;
+  }
+
+  function markdownToHtml(mdText) {
+    const lines = String(mdText || '').replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i += 1; continue; }
+      const fence = line.match(/^```(.*)$/);
+      if (fence) {
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !/^```/.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        out.push('<pre><code>' + escapeHtml(codeLines.join('\n')) + '</code></pre>');
+        continue;
+      }
+      const hm = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+      if (hm) {
+        const lvl = hm[1].length;
+        out.push('<h' + lvl + '>' + mdInline(hm[2]) + '</h' + lvl + '>');
+        i += 1;
+        continue;
+      }
+      if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
+        out.push('<hr>');
+        i += 1;
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        const q = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          q.push(lines[i].replace(/^\s*>\s?/, ''));
+          i += 1;
+        }
+        out.push('<blockquote>' + q.map(x => '<p>' + mdInline(x) + '</p>').join('') + '</blockquote>');
+        continue;
+      }
+      if (line.indexOf('|') >= 0 && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const parseRow = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+        const head = parseRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') >= 0) {
+          rows.push(parseRow(lines[i]));
+          i += 1;
+        }
+        out.push('<table><thead><tr>' + head.map(c => '<th>' + mdInline(c) + '</th>').join('') + '</tr></thead><tbody>' +
+          rows.map(r => '<tr>' + r.map(c => '<td>' + mdInline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          items.push('<li>' + mdInline(lines[i].replace(/^\s*[-*+]\s+/, '')) + '</li>');
+          i += 1;
+        }
+        out.push('<ul>' + items.join('') + '</ul>');
+        continue;
+      }
+      if (/^\s*\d+[.)]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+          items.push('<li>' + mdInline(lines[i].replace(/^\s*\d+[.)]\s+/, '')) + '</li>');
+          i += 1;
+        }
+        out.push('<ol>' + items.join('') + '</ol>');
+        continue;
+      }
+      const pLines = [];
+      while (i < lines.length && lines[i].trim() &&
+        !/^(#{1,6}\s|```|\s*>\s?|\s*[-*+]\s+|\s*\d+[.)]\s+|\s*([-*_])\s*\1\s*\1)/.test(lines[i])) {
+        pLines.push(lines[i].trim());
+        i += 1;
+      }
+      out.push('<p>' + mdInline(pLines.join(' ')) + '</p>');
+    }
+    return out.join('\n');
+  }
+
+  function splitHtmlIntoChapters(cleanHtml, fallbackTitle) {
+    const doc = new DOMParser().parseFromString('<div id="root">' + cleanHtml + '</div>', 'text/html');
+    const root = doc.getElementById('root');
+    if (!root) return [{ title: fallbackTitle || '正文', html: cleanHtml }];
+    const children = Array.prototype.slice.call(root.children || []);
+    const headingCount = children.filter(el => /^H[12]$/.test(el.tagName)).length;
+    if (headingCount < 2) {
+      return [{ title: fallbackTitle || '正文', html: root.innerHTML }];
+    }
+    const chapters = [];
+    let curTitle = fallbackTitle || '前言';
+    let buf = [];
+    children.forEach(el => {
+      if (/^H[12]$/.test(el.tagName)) {
+        if (buf.length) {
+          chapters.push({ title: curTitle, html: buf.join('') });
+          buf = [];
+        }
+        curTitle = (el.textContent || '').trim() || ('第 ' + (chapters.length + 1) + ' 节');
+      }
+      buf.push(el.outerHTML);
+    });
+    if (buf.length) chapters.push({ title: curTitle, html: buf.join('') });
+    return chapters.length ? chapters : [{ title: fallbackTitle || '正文', html: root.innerHTML }];
+  }
+
+  async function parseDocxToHtml(buffer) {
+    if (!window.JSZip) throw new Error('缺少 JSZip 组件，无法解析 DOCX');
+    const zip = await window.JSZip.loadAsync(buffer);
+    const docEntry = zip.file('word/document.xml');
+    if (!docEntry) throw new Error('不是有效的 DOCX 文档（缺少 word/document.xml）');
+
+    const relMap = Object.create(null);
+    const relsEntry = zip.file('word/_rels/document.xml.rels');
+    if (relsEntry) {
+      const relsXml = await relsEntry.async('text');
+      const relDoc = new DOMParser().parseFromString(relsXml, 'application/xml');
+      const rels = Array.prototype.slice.call(relDoc.getElementsByTagName('Relationship'));
+      for (const rel of rels) {
+        const rid = rel.getAttribute('Id');
+        const target = rel.getAttribute('Target') || '';
+        const type = rel.getAttribute('Type') || '';
+        if (!rid || type.indexOf('/image') < 0) continue;
+        const normPath = target.startsWith('/') ? target.slice(1) : ('word/' + target.replace(/^\.\//, ''));
+        const media = zip.file(normPath);
+        if (!media) continue;
+        try {
+          const ext = (normPath.split('.').pop() || 'png').toLowerCase();
+          const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+            : ext === 'gif' ? 'image/gif'
+            : ext === 'webp' ? 'image/webp'
+            : ext === 'svg' ? 'image/svg+xml' : 'image/png';
+          const b64 = await media.async('base64');
+          relMap[rid] = 'data:' + mime + ';base64,' + b64;
+        } catch (e) { /* ignore single media */ }
+      }
+    }
+
+    const xmlText = await docEntry.async('text');
+    const xmlDoc = new DOMParser().parseFromString(xmlText, 'application/xml');
+    const body = xmlDoc.getElementsByTagName('w:body')[0] || xmlDoc.getElementsByTagName('body')[0];
+    if (!body) return '<p>空文档</p>';
+
+    function renderRun(r) {
+      let html = '';
+      const rPr = r.getElementsByTagName('w:rPr')[0];
+      const bold = !!(rPr && rPr.getElementsByTagName('w:b')[0] && rPr.getElementsByTagName('w:b')[0].getAttribute('w:val') !== '0');
+      const italic = !!(rPr && rPr.getElementsByTagName('w:i')[0] && rPr.getElementsByTagName('w:i')[0].getAttribute('w:val') !== '0');
+      const blips = Array.prototype.slice.call(r.getElementsByTagName('a:blip'));
+      blips.forEach(blip => {
+        const rid = blip.getAttribute('r:embed') || blip.getAttribute('embed');
+        if (rid && relMap[rid]) html += '<img src="' + relMap[rid] + '" alt="">';
+      });
+      Array.prototype.slice.call(r.childNodes || []).forEach(node => {
+        if (node.nodeType !== 1) return;
+        const ln = node.localName || node.nodeName;
+        if (ln === 't') html += escapeHtml(node.textContent || '');
+        else if (ln === 'br') html += '<br>';
+        else if (ln === 'tab') html += '&emsp;';
+      });
+      if (!html) return '';
+      if (bold) html = '<strong>' + html + '</strong>';
+      if (italic) html = '<em>' + html + '</em>';
+      return html;
+    }
+
+    function renderPara(p) {
+      const pPr = p.getElementsByTagName('w:pPr')[0];
+      const pStyle = pPr && pPr.getElementsByTagName('w:pStyle')[0];
+      const styleVal = (pStyle && (pStyle.getAttribute('w:val') || pStyle.getAttribute('val'))) || '';
+      let inner = '';
+      Array.prototype.slice.call(p.childNodes || []).forEach(ch => {
+        if (ch.nodeType !== 1) return;
+        const ln = ch.localName || ch.nodeName;
+        if (ln === 'r') inner += renderRun(ch);
+        else if (ln === 'hyperlink') {
+          Array.prototype.slice.call(ch.getElementsByTagName('w:r')).forEach(r => { inner += renderRun(r); });
+        }
+      });
+      if (!inner.trim()) return '';
+      const hm = styleVal.match(/^(?:Heading|标题\s*)([1-6])$/i);
+      if (hm) return '<h' + hm[1] + '>' + inner + '</h' + hm[1] + '>';
+      if (/^Title$/i.test(styleVal)) return '<h1>' + inner + '</h1>';
+      return '<p>' + inner + '</p>';
+    }
+
+    function renderTable(tbl) {
+      const rows = Array.prototype.slice.call(tbl.childNodes || []).filter(n => n.nodeType === 1 && (n.localName === 'tr' || n.nodeName === 'w:tr'));
+      if (!rows.length) return '';
+      const trHtml = rows.map(tr => {
+        const cells = Array.prototype.slice.call(tr.childNodes || []).filter(n => n.nodeType === 1 && (n.localName === 'tc' || n.nodeName === 'w:tc'));
+        return '<tr>' + cells.map(tc => {
+          const ps = Array.prototype.slice.call(tc.getElementsByTagName('w:p')).map(renderPara).join('');
+          return '<td>' + ps + '</td>';
+        }).join('') + '</tr>';
+      }).join('');
+      return '<table><tbody>' + trHtml + '</tbody></table>';
+    }
+
+    const parts = [];
+    Array.prototype.slice.call(body.childNodes || []).forEach(node => {
+      if (node.nodeType !== 1) return;
+      const ln = node.localName || node.nodeName;
+      if (ln === 'p') {
+        const h = renderPara(node);
+        if (h) parts.push(h);
+      } else if (ln === 'tbl') {
+        const t = renderTable(node);
+        if (t) parts.push(t);
+      }
+    });
+    return parts.join('\n') || '<p>文档内容为空</p>';
+  }
+
+  class RichDocBook extends TxtBook {
+    constructor(meta, buffer, docKind) {
+      super(meta, buffer);
+      this.type = docKind || 'md';
+      this.docKind = docKind || 'md';
+      this.buffer = buffer;
+      this.chapters = [];
+    }
+
+    _useVirtualPages() { return false; }
+    _scrollPageCount() { return Math.max(1, (this.chapters || []).length); }
+    _scrollCurrentPage() { return Math.max(1, Math.min(this._scrollPageCount(), this.chapterIndex + 1)); }
+
+    async init() {
+      let cleanHtml = '';
+      if (this.docKind === 'md') {
+        const text = decodeText(this.buffer, Settings.get().encoding);
+        cleanHtml = sanitizeRichHtml(markdownToHtml(text));
+      } else if (this.docKind === 'html' || this.docKind === 'htm') {
+        const text = decodeText(this.buffer, Settings.get().encoding);
+        cleanHtml = sanitizeRichHtml(text);
+      } else if (this.docKind === 'docx') {
+        cleanHtml = sanitizeRichHtml(await parseDocxToHtml(this.buffer));
+      }
+      this.chapters = splitHtmlIntoChapters(cleanHtml, this.meta && this.meta.name);
+      this.chapterIndex = 0;
+    }
+
+    renderChapter() {
+      const ch = this.chapters[this.chapterIndex] || { title: '', html: '' };
+      this.container.innerHTML = '';
+      const wrap = document.createElement('div');
+      wrap.className = 'mobi-body richdoc-body';
+      wrap.innerHTML = ch.html || '<p>本章暂无内容</p>';
+      if (window.Settings && Settings.get().simplified && window.ZhConv && ZhConv.convertDom) {
+        try { ZhConv.convertDom(wrap); } catch (e) { /* ignore */ }
+      }
+      this.container.appendChild(wrap);
+      this.prepareUnits();
+      this.applyLayout();
+      applyStoredReadMarks(this.meta, this.container, this.chapterIndex);
+      try { liftDarkText(document, wrap); } catch (e) { /* ignore */ }
+    }
+
+    prepareUnits() {
+      this.units = [];
+      const body = this.container.querySelector('.richdoc-body');
+      if (!body) return;
+      collectTextGroups(body).forEach(group => {
+        wrapTextGroupWithUnits(document, group, this.units, this.chapterIndex, false);
+      });
+      applyPrebuiltDone(this.container);
+    }
+
+    async getChapterText() {
+      const ch = this.chapters[this.chapterIndex];
+      if (!ch || !ch.html) return '';
+      const doc = new DOMParser().parseFromString(ch.html, 'text/html');
+      return (doc.body && doc.body.textContent) || '';
+    }
+
+    async getUnitsForChapter(index) {
+      const ch = this.chapters[index];
+      if (!ch || !ch.html) return [];
+      try {
+        const doc = new DOMParser().parseFromString(ch.html, 'text/html');
+        return unitsFromDoc(doc, index);
+      } catch (e) {
+        return [];
+      }
+    }
+  }
+
   window.ReadAdapters = {
-    TxtBook, EpubBook, PdfBook, MobiBook,
+    TxtBook, EpubBook, PdfBook, MobiBook, RichDocBook,
     setPrebuiltDone, reapplyPrebuiltDone, applyPrebuiltDone, hasPrebuiltText, liftDarkText, measureSentencePages,
+    getUnitText,
     followSentenceScroll, // 诊断钩子：朗读跟句定位的唯一入口，测试可直接喂状态验证落点
     decodeText, splitChapters, normalizeEpubHref, blobToDataUrl,
     imageSizeFromDataUrl, normalizeContent,
     create(meta, buffer) {
-      const type = (meta.type || '').toLowerCase();
+      let type = (meta.type || '').toLowerCase();
+      if (!type || type === 'txt') {
+        const ext = String((meta && meta.name) || '').split('.').pop().toLowerCase();
+        if (['md', 'markdown', 'html', 'htm', 'docx'].includes(ext)) type = ext;
+      }
       if (type === 'epub') return new EpubBook(meta, buffer);
       if (type === 'pdf') return new PdfBook(meta, buffer);
       if (type === 'mobi' || type === 'azw3') return new MobiBook(meta, buffer);
+      if (type === 'md' || type === 'markdown') return new RichDocBook(meta, buffer, 'md');
+      if (type === 'html' || type === 'htm') return new RichDocBook(meta, buffer, 'html');
+      if (type === 'docx') return new RichDocBook(meta, buffer, 'docx');
       return new TxtBook(meta, buffer);
     }
   };

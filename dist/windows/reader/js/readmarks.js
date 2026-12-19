@@ -1,19 +1,138 @@
-/* AI 朗读已读标记：按「书籍 → 章节 → 句子索引」持久化，重开书籍后恢复荧光笔 */
+/* AI 朗读已读标记：按「书籍 → 章节 → 句子索引」持久化（IndexedDB 按书分存），重开书籍后恢复荧光笔 */
 window.ReadMarks = (function () {
   const KEY = 'reader.readmarks.v1';
   let data = {};
+  let useIdb = false;
+  let readyPromise = null;
 
-  function load() {
+  function loadLegacy() {
     try {
-      data = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+      return JSON.parse(localStorage.getItem(KEY) || '{}') || {};
     } catch (e) {
-      data = {};
+      return {};
     }
-    return data;
   }
 
-  function save() {
+  function saveLegacy() {
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { /* 存储空间不足时忽略 */ }
+  }
+
+  function saveBook(bookId) {
+    if (!bookId) return;
+    if (useIdb && window.BookStore && BookStore.putReadMarks) {
+      const rec = data[bookId];
+      if (rec) BookStore.putReadMarks(bookId, rec).catch(() => {});
+      else if (BookStore.deleteReadMarks) BookStore.deleteReadMarks(bookId).catch(() => {});
+      return;
+    }
+    saveLegacy();
+  }
+
+  function mergeEntry(local, remote) {
+    if (!local) return remote;
+    if (!remote) return local;
+    if (!local.times) local.times = {};
+    const marks = Object.assign({}, local.marks || {});
+    Object.keys(remote.marks || {}).forEach(ch => {
+      const a = Array.isArray(marks[ch]) ? marks[ch] : [];
+      const b = Array.isArray(remote.marks[ch]) ? remote.marks[ch] : [];
+      marks[ch] = Array.from(new Set(a.concat(b)));
+    });
+    const texts = Object.assign({}, local.texts || {});
+    const allTextChs = new Set(Object.keys(local.texts || {}).concat(Object.keys(remote.texts || {})));
+    allTextChs.forEach(ch => {
+      const ltx = (local.texts && local.texts[ch]) || {};
+      const rtx = (remote.texts && remote.texts[ch]) || {};
+      const ltm = (local.times && local.times[ch]) || {};
+      const rtm = (remote.times && remote.times[ch]) || {};
+      const out = Object.assign({}, ltx);
+      // 关键：同步合并每句文本必须跟随较新的朗读时间，绝不能用远端旧文本覆盖本机刚读完的新文本，
+      // 否则分句调整后同一 index 被旧文本覆写，重绘已读标时文本对不上就会当场掉标。
+      Object.keys(rtx).forEach(idx => {
+        if (!rtx[idx]) return;
+        const a = Number(ltm[idx]) || 0;
+        const b = Number(rtm[idx]) || 0;
+        if (!out[idx] || b > a) out[idx] = rtx[idx];
+      });
+      texts[ch] = out;
+    });
+    const times = {};
+    const allTimeChs = new Set(Object.keys(local.times || {}).concat(Object.keys(remote.times || {})));
+    allTimeChs.forEach(ch => {
+      const lt = (local.times && local.times[ch]) || {};
+      const rt = (remote.times && remote.times[ch]) || {};
+      const out = Object.assign({}, lt);
+      // 关键：同步合并每句朗读时间必须取较大值，绝不能用远端旧时间覆盖本机刚重读的新时间，
+      // 否则在「之后设为未读」后重读的句子会在下一次全量同步时被旧时间戳覆盖而退回未读。
+      Object.keys(rt).forEach(idx => {
+        const a = Number(out[idx]) || 0;
+        const b = Number(rt[idx]) || 0;
+        if (b > a) out[idx] = b;
+      });
+      times[ch] = out;
+    });
+    const merged = {};
+    [getCutoffs(local), getCutoffs(remote)].forEach(list => list.forEach(c => {
+      if (!c) return;
+      const k = (Number(c.chapter) || 0) + ':' + (Number(c.index) || 0);
+      const prev = merged[k];
+      if (!prev || (Number(c.at) || 0) > (Number(prev.at) || 0)) merged[k] = c;
+    }));
+    const cutoffs = Object.keys(merged).map(k => merged[k]);
+    let cutoff = null;
+    cutoffs.forEach(c => { if (!cutoff || (Number(c.at) || 0) > (Number(cutoff.at) || 0)) cutoff = c; });
+    const localLast = local.last || null;
+    const remoteLast = remote.last || null;
+    const last = (!localLast || (remoteLast && (remoteLast.time || 0) >= (localLast.time || 0))) ? remoteLast : localLast;
+    return {
+      marks,
+      texts,
+      times,
+      cutoff,
+      cutoffs,
+      last,
+      updatedAt: Math.max(Number(local.updatedAt || 0), Number(remote.updatedAt || 0))
+    };
+  }
+
+  function ready() {
+    if (readyPromise) return readyPromise;
+    if (!window.BookStore || !BookStore.getAllReadMarks) {
+      readyPromise = Promise.resolve(data);
+      return readyPromise;
+    }
+    readyPromise = BookStore.getAllReadMarks().then(rows => {
+      useIdb = true;
+      const idbMap = {};
+      (rows || []).forEach(r => {
+        if (!r || !r.bookId) return;
+        const copy = Object.assign({}, r);
+        delete copy.bookId;
+        idbMap[r.bookId] = copy;
+      });
+      const legacyIds = Object.keys(data);
+      const toWrite = [];
+      // 合并 IndexedDB 与内存中已有数据（含老 localStorage 或 ready 前刚写入的新句）
+      Object.keys(idbMap).forEach(id => {
+        data[id] = data[id] ? mergeEntry(idbMap[id], data[id]) : idbMap[id];
+      });
+      legacyIds.forEach(id => {
+        if (data[id]) toWrite.push(id);
+      });
+      if (!toWrite.length) {
+        try { if (localStorage.getItem(KEY) !== null) localStorage.removeItem(KEY); } catch (e) {}
+        return data;
+      }
+      return Promise.all(toWrite.map(id => BookStore.putReadMarks(id, data[id]))).then(() => {
+        // 确认全部迁移写入 IndexedDB 成功后再释放 localStorage 空间
+        try { localStorage.removeItem(KEY); } catch (e) {}
+        return data;
+      }).catch(() => data);
+    }).catch(() => {
+      useIdb = false;
+      return data;
+    });
+    return readyPromise;
   }
 
   function entry(bookId, create) {
@@ -85,22 +204,33 @@ window.ReadMarks = (function () {
     if (e.marks[key].indexOf(index) < 0) e.marks[key].push(index);
     if (!e.texts) e.texts = {};
     if (!e.texts[key]) e.texts[key] = {};
-    e.texts[key][index] = String(text || '').slice(0, 200);
+    e.texts[key][index] = String(text || '').slice(0, 1000);
     // 每句记下朗读时刻：清除水位只影响水位之前的旧标记，重读过的句子照常有效。
-    // 清除和重读可能落在同一毫秒，时间必须严格晚于水位才能判定为「重读过」。
+    // 必须检查所有覆盖当前 (chapter, index) 的水位（含跨章水位、多条水位及双端时钟微差），
+    // 确保新写入的时间严格晚于最高水位，重读后绝不会被任一旧水位重新判回未读。
     if (!e.times[key]) e.times[key] = {};
-    const cut = e.cutoff;
+    const chNum = Number(chapter) || 0;
+    const ixNum = Number(index) || 0;
+    let maxCutAt = 0;
+    getCutoffs(e).forEach(c => {
+      if (!c) return;
+      const cc = Number(c.chapter) || 0, ci = Number(c.index) || 0;
+      if (chNum > cc || (chNum === cc && ixNum >= ci)) {
+        const ca = Number(c.at) || 0;
+        if (ca > maxCutAt) maxCutAt = ca;
+      }
+    });
     const ts = Date.now();
-    e.times[key][index] = (cut && Number(cut.chapter) === (Number(chapter) || 0) &&
-      Number(index) >= Number(cut.index)) ? Math.max(ts, Number(cut.at) + 1) : ts;
+    const markTs = maxCutAt > 0 ? Math.max(ts, maxCutAt + 1) : ts;
+    e.times[key][index] = markTs;
     e.last = {
       chapter: chapter || 0,
       index: index,
-      text: String(text || '').slice(0, 200),
-      time: Date.now()
+      text: String(text || '').slice(0, 1000),
+      time: markTs
     };
-    e.updatedAt = Date.now();
-    save();
+    e.updatedAt = Math.max(ts, markTs, Number(e.updatedAt || 0) + 1);
+    saveBook(bookId);
   }
 
   function getLast(bookId) {
@@ -157,7 +287,7 @@ window.ReadMarks = (function () {
     e.cutoff = pos;
     // 推进本书时间戳，服务端按字段合并时才会采用这份新快照
     e.updatedAt = at;
-    save();
+    saveBook(bookId);
     let cleared = 0;
     Object.keys(e.marks || {}).forEach(ch => {
       const arr = e.marks[ch];
@@ -172,12 +302,16 @@ window.ReadMarks = (function () {
   function clearBook(bookId) {
     if (!bookId || !data[bookId]) return;
     delete data[bookId];
-    save();
+    saveBook(bookId);
   }
 
   function clearAll() {
     data = {};
-    save();
+    if (useIdb && window.BookStore && BookStore.clearReadMarks) {
+      BookStore.clearReadMarks().catch(() => {});
+    } else {
+      saveLegacy();
+    }
   }
 
   function exportAll() {
@@ -187,55 +321,19 @@ window.ReadMarks = (function () {
   // 同步合并：已读句子取并集，最后朗读位置按时间取新的，不互相清空。
   function importAll(obj) {
     if (!obj || typeof obj !== 'object') return;
+    const touched = [];
     Object.keys(obj).forEach(id => {
       const remote = obj[id];
       if (!remote || !remote.marks || typeof remote.marks !== 'object') return;
       const local = data[id] || { marks: {}, texts: {}, times: {}, cutoff: null, last: null, updatedAt: 0 };
-      if (!local.times) local.times = {};
-      const marks = Object.assign({}, local.marks || {});
-      Object.keys(remote.marks).forEach(ch => {
-        const a = Array.isArray(marks[ch]) ? marks[ch] : [];
-        const b = Array.isArray(remote.marks[ch]) ? remote.marks[ch] : [];
-        marks[ch] = Array.from(new Set(a.concat(b)));
-      });
-      const texts = Object.assign({}, local.texts || {});
-      Object.keys(remote.texts || {}).forEach(ch => {
-        texts[ch] = Object.assign({}, texts[ch] || {}, remote.texts[ch] || {});
-      });
-      // 朗读时刻按句取新的：重读过的句子要晚于清除水位，才不会被过滤掉
-      const times = Object.assign({}, local.times || {});
-      Object.keys(remote.times || {}).forEach(ch => {
-        times[ch] = Object.assign({}, times[ch] || {}, remote.times[ch] || {});
-      });
-      // 清除水位取并集：两端各自可能清过不同位置，只留一条会让先前清掉的黄标复活。
-      // 按「章+句」去重、时刻取新的，保留双端所有清除点。
-      const merged = {};
-      [getCutoffs(local), getCutoffs(remote)].forEach(list => list.forEach(c => {
-        if (!c) return;
-        const k = (Number(c.chapter) || 0) + ':' + (Number(c.index) || 0);
-        const prev = merged[k];
-        if (!prev || (Number(c.at) || 0) > (Number(prev.at) || 0)) merged[k] = c;
-      }));
-      const cutoffs = Object.keys(merged).map(k => merged[k]);
-      // cutoff 指向时刻最新的那条，兼容只读单条 cutoff 的旧端
-      let cutoff = null;
-      cutoffs.forEach(c => { if (!cutoff || (Number(c.at) || 0) > (Number(cutoff.at) || 0)) cutoff = c; });
-      const localLast = local.last || null;
-      const remoteLast = remote.last || null;
-      const last = (!localLast || (remoteLast && (remoteLast.time || 0) >= (localLast.time || 0))) ? remoteLast : localLast;
-      data[id] = {
-        marks,
-        texts,
-        times,
-        cutoff,
-        cutoffs,
-        last,
-        updatedAt: Math.max(Number(local.updatedAt || 0), Number(remote.updatedAt || 0))
-      };
+      data[id] = mergeEntry(local, remote);
+      touched.push(id);
     });
-    save();
+    if (useIdb) touched.forEach(id => saveBook(id));
+    else saveLegacy();
   }
 
-  load();
-  return { getChapter, getAllTexts, isRead, mark, clearAfter, getLast, clearBook, clearAll, exportAll, importAll };
+  data = loadLegacy();
+  ready();
+  return { ready, getChapter, getAllTexts, isRead, mark, clearAfter, getLast, clearBook, clearAll, exportAll, importAll };
 })();

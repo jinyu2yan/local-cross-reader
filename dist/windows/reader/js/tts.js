@@ -21,6 +21,9 @@ window.TTS = (function () {
   let activeChannel = null;
   // 当前句走的是整本书预合成（本地 MP3）还是实时合成，给状态栏/详情框区分文案。
   let readMode = 'realtime';
+  function speakingStatusText() {
+    return readMode === 'prebuilt' ? '朗读中 · 离线语音' : '朗读中';
+  }
   let info = {};
   let cachedVoices = [];
   let localAiReady = false;
@@ -34,7 +37,9 @@ window.TTS = (function () {
   let lastRetryLogAt = 0;
 
   // 预合成音频播放加速：独立于合成语速，改这个不会重做音频，只改 HTMLAudio.playbackRate。
+  let previewRate = null;
   function playbackRateValue() {
+    if (previewRate != null) return previewRate / 100;
     const v = Number((Settings.get() || {}).playbackRate || 100);
     return Math.max(0.5, Math.min(8, v / 100));
   }
@@ -145,10 +150,26 @@ window.TTS = (function () {
     }).catch(function () { /* 预热失败不影响后续正常合成 */ });
   }
 
+  function loadingLabelFor(voice) {
+    const h = localAiHealth || {};
+    const dedicated = h.gptVoicePorts
+      ? Object.prototype.hasOwnProperty.call(h.gptVoicePorts, voice)
+      : (['gpt_shijuju', 'gpt_xiangzi', 'gpt_uhika'].indexOf(voice) >= 0);
+    if (dedicated || loadingVoiceLabel) {
+      let name = (h.gptVoiceNames && h.gptVoiceNames[voice]) || '';
+      if (!name && Array.isArray(cachedVoices)) {
+        const hit = cachedVoices.find(v => v && v.id === voice);
+        if (hit && hit.name) name = hit.name;
+      }
+      return name ? ('正在加载音色「' + name + '」…') : '正在加载音色…';
+    }
+    return '正在加载语音引擎…';
+  }
+
   function notifyEngineLoading(voice) {
     if (!isGptVoice(voice) || engineReadyFor(voice)) return;
     warmGptVoice(voice);
-    callbacks.onStatus(loadingVoiceLabel ? '正在加载音色…' : '正在加载语音引擎…');
+    callbacks.onStatus(loadingLabelFor(voice));
     if (enginePollTimer) return;
     enginePollTimer = setInterval(() => {
       fetch(localAiBase() + '/health', { method: 'GET' })
@@ -159,7 +180,7 @@ window.TTS = (function () {
             clearInterval(enginePollTimer);
             enginePollTimer = null;
             loadingVoiceLabel = false;
-            if (playing && !paused) callbacks.onStatus('朗读中');
+            if (playing && !paused) callbacks.onStatus(speakingStatusText());
           }
         })
         .catch(() => { /* 服务短暂不可用不影响朗读重试 */ });
@@ -174,12 +195,12 @@ window.TTS = (function () {
       .then(resp => {
         if (!resp.ok) return responseDetail(resp).then(d => { throw new Error(d); });
         return resp.json().then(data => {
-          localAiReady = !!(data && data.ok);
+          localAiReady = !!(data && data.ok && data.voiceAvailable !== false);
           localAiChecked = true;
           localAiHealth = data;
           diag('INFO', '探测 ' + url + ' 成功: ' + JSON.stringify(data).slice(0, 300));
           if (localAiReady && engine() === 'local-ai') requestVoices();
-          if (localAiReady) { stopLocalAiRetry(); prewarm(); }
+          if (localAiReady) stopLocalAiRetry();
           else startLocalAiRetry();
           return localAiReady;
         });
@@ -208,7 +229,7 @@ window.TTS = (function () {
             if (engine() === 'local-ai') requestVoices();
             diag('INFO', '后台重试探测成功，AI 自然语音已就绪');
             callbacks.onStatus('AI 自然语音已就绪');
-            prewarm();
+            if (playing && !paused) prefetchNext();
             if (window.readerVoicesUpdated) window.readerVoicesUpdated();
           }
         })
@@ -249,7 +270,10 @@ window.TTS = (function () {
     const cur = units[index];
     // 只有真正读出声音的那一句才标已读。失败重试、系统语音出错、
     // 标题句被下一句音频覆盖这类「跳过」只推进游标，不划黄标。
-    if (markRead !== false && cur) callbacks.onEnd(cur, index);
+    if (markRead !== false && cur) {
+      try { callbacks.onEnd(cur, index); }
+      catch (e) { diag('ERR', 'onEnd 回调异常（已忽略并继续下一句）: ' + errText(e)); }
+    }
     // 命中旧整句音频时，这段音频一次读掉了同一旧整句拆出的多个新短句。
     // 只推进游标跳过这些短句，不再逐句标已读：一段旧音频可能横跨好几页，
     // 画面是跳过去的、用户没跟着读，逐句标黄就成了「明明没读却说读过」，
@@ -291,9 +315,15 @@ window.TTS = (function () {
     // 下一章音频此时已在预合成队列里，切章无需等待接口。
     if (cur && nextUnit && cur.chapter !== nextUnit.chapter) {
       diag('INFO', '朗读跨章：第 ' + cur.chapter + ' 章 → 第 ' + nextUnit.chapter + ' 章（下一章音频已提前缓存）');
-      Promise.resolve()
-        .then(() => callbacks.onChapterBoundary(nextUnit.chapter, index,
-          nextUnit.localIndex !== undefined ? nextUnit.localIndex : 0))
+      const boundaryTask = Promise.resolve().then(() =>
+        callbacks.onChapterBoundary(nextUnit.chapter, index,
+          nextUnit.localIndex !== undefined ? nextUnit.localIndex : 0)
+      );
+      const timeoutTask = new Promise(resolve => setTimeout(() => {
+        diag('WARN', '跨章页面切换超时（8s），继续朗读第 ' + nextUnit.chapter + ' 章');
+        resolve();
+      }, 8000));
+      Promise.race([boundaryTask, timeoutTask])
         .catch(err => diag('ERR', '跨章切换失败: ' + errText(err)))
         .then(() => {
           if (playing && id === String(currentId) && !paused) speakCurrent();
@@ -301,6 +331,20 @@ window.TTS = (function () {
       return;
     }
     if (!paused) speakCurrent();
+  }
+
+  // 朗读时剥离行内裸露的注释标号（如 ①、[1]、〔注2〕），只作用于实际发声文本，
+  // 不改 unit.text 原文，从而保证旧预合成音频缓存与已读标记 100% 无损兼容。
+  function speakableText(text) {
+    let s = String(text || '');
+    if (!s) return '';
+    // 1. 圆圈/带圈注释数字（①-⑳、⑴-⒇、❶-❿）
+    s = s.replace(/[\u2460-\u2473\u2474-\u2487\u2776-\u277F]/g, '');
+    // 2. 明确的「注+数字」方括号/六角括号标记（如 【注1】、[注12]、〔注3〕）
+    s = s.replace(/[\[【〔]\s*注\s*\d{1,3}\s*[\]】〕]/g, '');
+    // 3. 紧跟在中文或中文标点后的 1~3 位数字方括号角标（如 道理[1]；绝不动 4 位年份 [2024]）
+    s = s.replace(/([\u4e00-\u9fff，。！？；：、”’》）】])(?:\[\d{1,3}\]|〔\d{1,3}〕)/g, '$1');
+    return s.replace(/\s+/g, ' ').trim();
   }
 
   function speakWithSystem(unit, id) {
@@ -311,7 +355,8 @@ window.TTS = (function () {
     }
     activeChannel = 'system';
     const settings = Settings.get();
-    const utterance = new SpeechSynthesisUtterance(unit.text);
+    const spoken = speakableText(unit.text);
+    const utterance = new SpeechSynthesisUtterance(spoken || unit.text);
     const all = window.speechSynthesis.getVoices();
     const chosen = all.find(v => v.name === settings.ttsVoice || v.voiceURI === settings.ttsVoice);
     if (chosen) utterance.voice = chosen;
@@ -330,7 +375,7 @@ window.TTS = (function () {
     postNative({
       type: 'tts-speak',
       id,
-      text: unit.text,
+      text: speakableText(unit.text) || unit.text,
       voice: settings.ttsVoice,
       rate: settings.rate,
       pitch: settings.pitch
@@ -341,7 +386,7 @@ window.TTS = (function () {
     activeChannel = 'android';
     const settings = Settings.get();
     try {
-      window.AndroidTTS.speak(unit.text, id, settings.ttsVoice, settings.rate, settings.pitch);
+      window.AndroidTTS.speak(speakableText(unit.text) || unit.text, id, settings.ttsVoice, settings.rate, settings.pitch);
     } catch (e) {
       callbacks.onError('安卓朗读调用失败：' + e.message);
       stop();
@@ -350,6 +395,14 @@ window.TTS = (function () {
 
   // 预合成缓冲：播放当前句时后台连续合成后面几句，句间无需等待接口返回
   const audioCache = new Map();
+  // 旧音色/已有离线语音的兜底缓存（按「句索引|章节」存放，不占用当前新音色的 audioCacheKey）：
+  // 覆盖模式或切音色期间，先播这里的已有音频保证零中断，同时后台用新音色从窗口末尾往前替换。
+  const fallbackAudioCache = new Map();
+  // 覆盖模式动态锚点：指向当前预取窗口的「最后一条」，合成完一条后往回推进；
+  // 若朗读进度越过了锚点，则重新瞄准当前窗口的最后一条。
+  let coverAnchor = -1;
+  let coverPumpRunning = false;
+  let coverPumpGen = 0;
   // 实时合成串行队列：朗读有严格先后，服务端虽已串行，但前端一次性并行发
   // 当前句+后几句时，请求到达顺序可能颠倒（后句先到就被先合成）。这里把所有
   // 实时合成请求排成一条链，先请求者先合成，当前句永远在其预取句之前。
@@ -376,7 +429,9 @@ window.TTS = (function () {
     // 换回来也照实再写一段（不按音色名全局去重）。只覆盖已缓存的连续句，当前句不算。
     const voiceSegments = [];
     for (let k = index + 1; k < units.length && ready < PREFETCH_MAX_AHEAD + 4; k++) {
-      const entry = audioCache.get(audioCacheKey(k));
+      const freshEntry = audioCache.get(audioCacheKey(k));
+      const fbEntry = fallbackAudioCache.get(fallbackCacheKey(k));
+      const entry = (freshEntry && freshEntry.audio) ? freshEntry : ((fbEntry && fbEntry.audio) ? fbEntry : null);
       if (!entry || !entry.audio) break;
       ready++;
       if (entry.prebuilt) readReady++; else realtimeReady++;
@@ -432,10 +487,10 @@ window.TTS = (function () {
       // 当前句的合成不能因为切音色/清池而作废，否则朗读直接停住；
       // 只有旧音色的预取任务才在换音色时丢弃。
       if (!keep && gen !== synthGeneration) return Promise.resolve();
-      // 覆盖模式从后往前合成：若轮到这句时朗读已经越过它（用户没等它、继续读了），
-      // 这句就判为「失败」，直接跳过不合成，把算力让给还在前方的句子。
+      // 覆盖模式从后往前合成：若轮到这句时朗读已经到达或越过它（用户没等它、继续读了），
+      // 这句就判为过期，直接跳过不合成，把算力让给还在前方的句子。
       // 只跳过预取任务（!keep）；当前句 keep=true 永不跳过，保证朗读不中断。
-      if (!keep && Number.isInteger(unitIndex) && unitIndex < index) {
+      if (!keep && Number.isInteger(unitIndex) && unitIndex <= index) {
         return Promise.resolve();
       }
       reportSynthQueue();  // 轮到这句时队首就是「正在合成」，先报一次
@@ -508,10 +563,31 @@ window.TTS = (function () {
     }
     return null;
   }
+  // 兼容旧分句：优先单条匹配当前句 → 再尝试多段旧短音频完整拼合 → 最后才回退旧整句 legacyText。
+  function prebuiltHashesFor(text, legacyText) {
+    if (!window.Prebuilt || !info.bookId) return null;
+    const voice = prebuiltVoice();
+    const direct = Prebuilt.hashForText(info.bookId, voice, text);
+    if (direct) return [direct];
+    if (Prebuilt.hashesForText) {
+      const multi = Prebuilt.hashesForText(info.bookId, voice, text);
+      if (multi && multi.length) return multi;
+    }
+    if (legacyText && legacyText !== text) {
+      const leg = Prebuilt.hashForText(info.bookId, voice, legacyText);
+      if (leg) return [leg];
+    }
+    return null;
+  }
   function hasPrebuilt(text, legacyText) {
-    const h = prebuiltHashFor(text, legacyText);
-    return !!(h && !prebuiltFailed.has(h) && prebuiltManifest &&
-      (prebuiltManifest.entries || {})[h]);
+    const hashes = prebuiltHashesFor(text, legacyText);
+    if (!hashes || !hashes.length || !prebuiltManifest || !prebuiltManifest.entries) return false;
+    const entries = prebuiltManifest.entries;
+    for (let i = 0; i < hashes.length; i++) {
+      const h = hashes[i];
+      if (!h || prebuiltFailed.has(h) || !entries[h]) return false;
+    }
+    return true;
   }
   // 新短句是否靠 legacyText 才命中（自身无独立音频）——命中旧整句音频时
   // 这段音频已经把同一整句拆出的其它短句一起读了，播完要跳过它们。
@@ -529,13 +605,13 @@ window.TTS = (function () {
   function prefersPrebuilt() {
     return !(Settings.get().forceFreshVoice === true);
   }
-  // 「覆盖模式」：书里已有预合成音频，又勾了「强制用当前音色实时朗读」，
-  // 也就是要用新音色把旧预合成一句句覆盖掉。只有这个场景才把实时合成的
-  // 预取顺序反过来（从后往前），普通朗读/普通实时合成一律保持从前往后。
+  // 「覆盖模式」：电脑端（本地 AI 实时合成）书里已有预合成音频，又勾了
+  // 「强制用当前音色实时朗读」，也就是已有语音继续照常读，后台用新音色从窗口
+  // 最后一条慢慢往回替换；被朗读越过就重新找新的最后一条。手机端不走实时合成。
   function isCoverMode() {
     const s = Settings.get();
-    return s.forceFreshVoice === true && !!prebuiltManifest &&
-      Object.keys(prebuiltManifest.entries || {}).length > 0;
+    return s.forceFreshVoice === true && engine() === 'local-ai' &&
+      !!prebuiltManifest && Object.keys(prebuiltManifest.entries || {}).length > 0;
   }
   // 加载/刷新预合成清单；切书、切音色、合成完成后调用
   function refreshPrebuilt(force) {
@@ -550,9 +626,6 @@ window.TTS = (function () {
         prebuiltManifest = m || null;
         if (m) {
           diag('INFO', '已加载整本书预合成清单：' + Object.keys(m.entries || {}).length + ' 句（直接播放本地 MP3）');
-          // 首次进朗读时 prewarm() 在清单加载前跑过一次，那时还没 manifest 直接返回了。
-          // 清单到手后补预热当前句+下一句音频，点朗读/句间衔接不用现等网络取 MP3。
-          if (!playing && units.length) prewarm();
         }
         return prebuiltManifest;
       })
@@ -571,41 +644,135 @@ window.TTS = (function () {
       s.rate + '|' + s.pitch + '|' + (s.forceFreshVoice ? 'fresh' : 'pb') + '|' + localAiBase();
   }
 
+  function fallbackCacheKey(i) {
+    const u = units[i];
+    const chapter = u && u.chapter !== undefined ? u.chapter :
+      (info.chapter !== undefined ? info.chapter : '');
+    return i + '|' + chapter;
+  }
+
+  function releaseFallbackAt(i) {
+    const fk = fallbackCacheKey(i);
+    const old = fallbackAudioCache.get(fk);
+    if (!old) return;
+    fallbackAudioCache.delete(fk);
+    const isPlayingNow = !!currentAudio && (old.audio === currentAudio ||
+      (Array.isArray(old.audios) && old.audios.indexOf(currentAudio) >= 0));
+    if (!isPlayingNow) releaseAudioEntry(old);
+  }
+
+  function isFreshReadyOrPending(i) {
+    const entry = audioCache.get(audioCacheKey(i));
+    return !!(entry && !entry.legacyVoice);
+  }
+
   function releaseAudioEntry(entry) {
     if (!entry) return;
     try { if (entry.controller) entry.controller.abort(); } catch (e) { /* ignore */ }
-    try {
-      if (entry.audio) {
-        entry.audio.onended = null;
-        entry.audio.onerror = null;
-        entry.audio.pause();
-        entry.audio.src = '';
-        if (entry.audio.load) entry.audio.load();
-      }
-    } catch (e) { /* ignore */ }
+    const list = (entry.audios && entry.audios.length) ? entry.audios : (entry.audio ? [entry.audio] : []);
+    list.forEach(a => {
+      try {
+        a.onended = null;
+        a.onerror = null;
+        a.ontimeupdate = null;
+        a.pause();
+        a.src = '';
+        if (a.load) a.load();
+      } catch (e) { /* ignore */ }
+    });
   }
 
   function clearAudioCache() {
     synthGeneration += 1;
+    coverAnchor = -1;
+    coverPumpRunning = false;
+    coverPumpGen += 1;
     synthChain = Promise.resolve();  // 旧任务即使还在跑也不再挡住新入队的当前句
     audioCache.forEach(entry => releaseAudioEntry(entry));
     audioCache.clear();
+    fallbackAudioCache.forEach(entry => releaseAudioEntry(entry));
+    fallbackAudioCache.clear();
     clearSynthQueue();
   }
 
   function pruneAudioCache() {
     try {
       const keys = Array.from(audioCache.keys());
-      if (keys.length <= audioCacheKeep) return;
-      keys.forEach(key => {
-        const n = parseInt(key.split('|')[0], 10);
-        if (n < index - 1 || n > index + audioCacheKeep) {
-          const entry = audioCache.get(key);
-          releaseAudioEntry(entry);
-          audioCache.delete(key);
-        }
-      });
+      if (keys.length > audioCacheKeep) {
+        keys.forEach(key => {
+          const n = parseInt(key.split('|')[0], 10);
+          if (n < index - 1 || n > index + audioCacheKeep) {
+            const entry = audioCache.get(key);
+            releaseAudioEntry(entry);
+            audioCache.delete(key);
+          }
+        });
+      }
+      if (fallbackAudioCache.size > 0) {
+        Array.from(fallbackAudioCache.keys()).forEach(fk => {
+          const n = parseInt(fk.split('|')[0], 10);
+          if (n < index - 1 || n > index + audioCacheKeep) {
+            const entry = fallbackAudioCache.get(fk);
+            const isPlayingNow = !!currentAudio && entry && (entry.audio === currentAudio ||
+              (Array.isArray(entry.audios) && entry.audios.indexOf(currentAudio) >= 0));
+            if (!isPlayingNow) {
+              releaseAudioEntry(entry);
+              fallbackAudioCache.delete(fk);
+            }
+          }
+        });
+      }
     } catch (e) { /* ignore */ }
+  }
+
+  // 覆盖模式下读取「已有离线预合成音频」到兜底缓存（不占用新音色的 audioCacheKey），
+  // 让朗读先无缝播完已有音频，后台新音色合成好后再自动替换掉它。
+  function prepareFallbackPrebuilt(i, warmOnly) {
+    const unit = units[i];
+    if (!unit || !hasPrebuilt(unit.text, unit.legacyText)) {
+      return Promise.reject(new Error('无可用离线语音'));
+    }
+    const fk = fallbackCacheKey(i);
+    const existing = fallbackAudioCache.get(fk);
+    if (existing) return existing.promise || Promise.resolve(existing);
+    const hashes = prebuiltHashesFor(unit.text, unit.legacyText) || [];
+    const pickVoice = (window.Prebuilt && Prebuilt.pickVoice) || null;
+    const resolveVoice = h => {
+      const pe = (prebuiltManifest.entries || {})[h] || {};
+      return (pickVoice && pickVoice(pe)) ||
+        ((pe.voices || (pe.voice ? [pe.voice] : [])).filter(v => v && v !== '*')[0]) || prebuiltVoice();
+    };
+    const firstVoice = hashes.length ? resolveVoice(hashes[0]) : prebuiltVoice();
+    const entry = { controller: null, audio: null, prebuilt: true, legacyVoice: true, voiceUsed: firstVoice };
+    entry.promise = Promise.all(hashes.map(h => Prebuilt.fetchAudioBlob(info.bookId, resolveVoice(h), h)))
+      .then(blobUrls => {
+        const audios = blobUrls.map(blobUrl => {
+          const a = new Audio(blobUrl);
+          a.preload = 'auto';
+          try { a.load(); } catch (e) { /* ignore */ }
+          return a;
+        });
+        entry.audios = audios;
+        entry.audio = audios[0];
+        entry.src = blobUrls[0];
+        let totalDur = 0;
+        hashes.forEach(h => {
+          const d = Number((prebuiltManifest.entries[h] || {}).duration) || 0;
+          totalDur += d;
+        });
+        entry.duration = totalDur || undefined;
+        pruneAudioCache();
+        reportSynthQueue();
+        return entry;
+      })
+      .catch(err => {
+        if (fallbackAudioCache.get(fk) === entry) fallbackAudioCache.delete(fk);
+        releaseAudioEntry(entry);
+        if (!warmOnly) hashes.forEach(h => prebuiltFailed.add(h));
+        throw err;
+      });
+    fallbackAudioCache.set(fk, entry);
+    return entry.promise;
   }
 
   function prepareAudio(i, warmOnly, allowLegacy) {
@@ -614,9 +781,11 @@ window.TTS = (function () {
     const key = audioCacheKey(i);
     const existing = audioCache.get(key);
     if (existing) return existing.promise;
-    // 切音色后旧音色的已缓存句只作兜底：新音色还在合成时先读旧的，
-    // 但预取路径不认它们，所以会立刻按当前音色把整个窗口重新补满。
+    // 切音色/覆盖模式下，旧音色的已缓存句只作兜底：新音色还在合成时先读旧的，
+    // 但预取路径不认它们，所以会按当前音色把窗口逐步替换掉。
     if (allowLegacy) {
+      const fb = fallbackAudioCache.get(fallbackCacheKey(i));
+      if (fb && fb.audio) return Promise.resolve(fb);
       let legacy = null;
       audioCache.forEach((entry, k) => {
         if (legacy || !entry.legacyVoice || !entry.audio) return;
@@ -626,13 +795,13 @@ window.TTS = (function () {
     }
 
     const settings = Settings.get();
-    const payload = { text: unit.text, voice: settings.ttsVoice, rate: settings.rate, pitch: settings.pitch };
-    // 实时合成的音频也按预合成口径落盘：带书 ID 与原文，服务端用同一套 hash 写入清单，
-    // 下次读到这句就能命中本地音频，手机端也能一并下载。
-    if (info.bookId) {
+    const spoken = speakableText(unit.text) || unit.text;
+    const payload = { text: spoken, voice: settings.ttsVoice, rate: settings.rate, pitch: settings.pitch };
+    // 点朗读后，当前句和为连续播放预取的句子都可保存到本书离线库。
+    if (playing && info.bookId && !window.Prebuilt?.deleteStatus?.(info.bookId)) {
       payload.bookId = info.bookId;
       payload.bookName = info.name || '';
-      payload.prebuiltText = unit.legacyText || unit.text;
+      payload.prebuiltText = unit.text;
     }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const entry = { controller: controller, audio: null, prebuilt: false };
@@ -641,29 +810,36 @@ window.TTS = (function () {
     // local-ai，但本地 MP3 依旧存在，仍应优先播放，无需 AI 服务参与。
     const usePrebuilt = hasPrebuilt(unit.text, unit.legacyText) && prefersPrebuilt();
     if (usePrebuilt) {
-      const h = prebuiltHashFor(unit.text, unit.legacyText);
-      // 合并清单的这句可能由任意音色合成，优先用清单里记的真实音色取文件；
-      // 只有清单没记音色时才回退到 '*'（服务端按 hash 全局兜底）。
-      const pe = (prebuiltManifest.entries || {})[h] || {};
-      // 这句被多个音色存过时：优先用设置里选中的音色（实时合成存进去的也算），
-      // 设置音色没存过这句才用清单里最早那条，避免固定取 voices[0] 无视当前设置。
+      const hashes = prebuiltHashesFor(unit.text, unit.legacyText) || [];
       const pickVoice = (window.Prebuilt && Prebuilt.pickVoice) || null;
-      const playVoice = (pickVoice && pickVoice(pe)) ||
-        ((pe.voices || (pe.voice ? [pe.voice] : [])).filter(v => v && v !== '*')[0]) || prebuiltVoice();
-      // 记下这条缓存真正用的音色，详情框照此显示（不被后续切音色倒推覆盖）。
-      // 注意必须在取到音频后才有意义，但先把意图记上：fetch 成功即成立。
-      entry.voiceUsed = playVoice;
-      entry.promise = Prebuilt.fetchAudioBlob(info.bookId, playVoice, h)
-        .then(blobUrl => {
-          const audio = new Audio(blobUrl);
-          audio.preload = 'auto';
-          try { audio.load(); } catch (e) { /* ignore */ }
-          entry.audio = audio;
-          entry.src = blobUrl;
+      const resolveVoice = h => {
+        const pe = (prebuiltManifest.entries || {})[h] || {};
+        return (pickVoice && pickVoice(pe)) ||
+          ((pe.voices || (pe.voice ? [pe.voice] : [])).filter(v => v && v !== '*')[0]) || prebuiltVoice();
+      };
+      const firstVoice = hashes.length ? resolveVoice(hashes[0]) : prebuiltVoice();
+      entry.voiceUsed = firstVoice;
+      entry.promise = Promise.all(hashes.map(h => Prebuilt.fetchAudioBlob(info.bookId, resolveVoice(h), h)))
+        .then(blobUrls => {
+          const audios = blobUrls.map(blobUrl => {
+            const a = new Audio(blobUrl);
+            a.preload = 'auto';
+            try { a.load(); } catch (e) { /* ignore */ }
+            return a;
+          });
+          entry.audios = audios;
+          entry.audio = audios[0];
+          entry.src = blobUrls[0];
           entry.prebuilt = true;
-          entry.duration = (prebuiltManifest.entries[h] || {}).duration;
+          let totalDur = 0;
+          hashes.forEach(h => {
+            const d = Number((prebuiltManifest.entries[h] || {}).duration) || 0;
+            totalDur += d;
+          });
+          entry.duration = totalDur || undefined;
           pruneAudioCache();
-          diag('INFO', '第 ' + i + ' 句预合成音频已就绪（本地 MP3，缓存待播）');
+          diag('INFO', '第 ' + i + ' 句预合成音频已就绪（本地 MP3' +
+            (audios.length > 1 ? ('，旧分句 ' + audios.length + ' 段无缝拼接') : '') + '，缓存待播）');
           return entry;
         })
         .catch(err => {
@@ -678,7 +854,7 @@ window.TTS = (function () {
             return Promise.reject(err);
           }
           diag('WARN', '预合成音频读取失败，回退实时合成: ' + errText(err));
-          prebuiltFailed.add(h);
+          hashes.forEach(h => prebuiltFailed.add(h));
           return prepareAudio(i);
         });
       audioCache.set(key, entry);
@@ -690,8 +866,8 @@ window.TTS = (function () {
     //   - 这句在 doneReqIds → 服务端已完成、只是响应还在回传 → 继续等
     //   - 这句在 failedReqIds，或四种状态都没有它 → 失败/没接到/被跳过 → 立即中止本请求重试
     // 另留一个很长的兜底超时，仅当连状态都查不到、服务端整体卡死时才最终放弃。
-    const WATCH_GRACE_MS = (typeof window !== 'undefined' && window.__synthWatchDelay) || 1500;
-    const WATCH_EVERY_MS = (typeof window !== 'undefined' && window.__synthWatchEvery) || 1200;
+    const WATCH_GRACE_MS = (typeof window !== 'undefined' && window.__synthWatchDelay) || 4000;
+    const WATCH_EVERY_MS = (typeof window !== 'undefined' && window.__synthWatchEvery) || 1500;
     const HARD_TIMEOUT_MS = (typeof window !== 'undefined' && window.__synthTimeoutMs) || 120000;
     const requestId = 'r' + (++synthReqSeq) + '_' + i;
     payload.requestId = requestId;
@@ -699,6 +875,7 @@ window.TTS = (function () {
     let watchTimer = null;
     let watchStopped = false;
     let synthLost = false;
+    let watchMissCount = 0;
     let fetchAbortCtrl = null;   // 本次 /tts 请求的中止器，watch 判定失败时用它中断
     const doFetch = () => {
       if (controller && controller.signal.aborted) throw new Error('已取消');
@@ -741,10 +918,17 @@ window.TTS = (function () {
             const active = st.activeReqId || '';
             if (done.indexOf(requestId) >= 0 || active === requestId || queued.indexOf(requestId) >= 0) {
               // 正在合成 / 排队 / 服务端已完成只是响应在回传——都继续等，不误判
+              watchMissCount = 0;
               watchTimer = setTimeout(watch, WATCH_EVERY_MS);
               return;
             }
-            // 既不在完成/在做/排队，服务端还明确报了失败（failedReqIds 有它或状态为空但已过宽限）
+            const explicitFail = failed.indexOf(requestId) >= 0;
+            if (!explicitFail && ++watchMissCount < 2) {
+              // 偶发排队/预检延迟：连续两次未见再判失败，避免误杀正在回传的响应（WinError 10053）
+              watchTimer = setTimeout(watch, WATCH_EVERY_MS);
+              return;
+            }
+            // 既不在完成/在做/排队，服务端还明确报了失败或连续两次查无此单
             diag('WARN', '第 ' + i + ' 句按服务端状态判定为失败/未接到（reqId=' + requestId +
               '，state=' + (st.state || '?') + '），中止本请求重试');
             synthLost = true;
@@ -781,10 +965,11 @@ window.TTS = (function () {
           entry.duration = data.duration;
           // 实时合成这条用的是 payload 里提交的设置音色，记下来给详情按真实来源显示。
           entry.voiceUsed = payload.voice || settings.ttsVoice;
+          // 新音色已合成就绪，释放同句旧兜底缓存（若非正在播的那条），完成平滑替换。
+          releaseFallbackAt(i);
           pruneAudioCache();
-          // 这句刚被服务端写进预合成清单，刷新后下一句起就能命中本地音频。
-          if (data && data.prebuiltSaved) {
-            try { refreshPrebuilt(true); } catch (e) { /* 清单刷新失败不影响本次播放 */ }
+          if (data.prebuiltSaved && payload.bookId === info.bookId) {
+            refreshPrebuilt(true).catch(() => {});
           }
           return entry;
         })
@@ -803,7 +988,13 @@ window.TTS = (function () {
     // 切音色/清池时排队任务被作废会 resolve(undefined)，这里仍交回 entry，
     // 避免调用方把 undefined 当音频对象用（正在合成当前句时切音色也会走到）。
     // 传 i：覆盖模式下从后往前合成，队列据此跳过已被朗读越过的句子。
-    entry.promise = enqueueSynth(doFetch, unit.text, !!allowLegacy, i).then(res => res || entry);
+    entry.promise = enqueueSynth(doFetch, unit.text, !!allowLegacy, i).then(res => {
+      if (!res || !res.audio) {
+        if (audioCache.get(key) === entry) audioCache.delete(key);
+        throw new Error('合成任务已取消');
+      }
+      return res;
+    });
     audioCache.set(key, entry);
     return entry.promise;
   }
@@ -815,9 +1006,97 @@ window.TTS = (function () {
     return !!(u && prefersPrebuilt() && hasPrebuilt(u.text, u.legacyText));
   }
 
+  // 覆盖模式：计算当前朗读位置前方的合法预取窗口 [start, end]
+  function coverWindowBounds() {
+    const onlyCurrent = !!(Settings.get && Settings.get().onlyCurrentChapter);
+    const cur = units[index];
+    const ahead = prefetchAheadCount(index);
+    audioCacheKeep = Math.max(audioCacheKeep, ahead + 4);
+    let winEnd = index;
+    for (let step = 1; step <= ahead; step += 1) {
+      const next = index + step;
+      if (next >= units.length) break;
+      if (scopeEnd >= 0 && next > scopeEnd) break;
+      if (onlyCurrent && cur && units[next] && cur.chapter !== undefined &&
+          units[next].chapter !== undefined && cur.chapter !== units[next].chapter) break;
+      winEnd = next;
+    }
+    return { start: index + 1, end: winEnd };
+  }
+
+  // 覆盖模式动态选点：
+  // 1) 还没定锚点、或锚点已被朗读越过（coverAnchor <= index）→ 把锚点重新定在当前窗口最后一条；
+  // 2) 从锚点往回扫到 index+1，优先找还没用新音色合成的那条（从后往前慢慢替换）；
+  // 3) 若 index+1..coverAnchor 已全部换成新音色（已成功接轨），再顺延往后补新进窗口的句子。
+  function pickNextCoverTarget() {
+    const win = coverWindowBounds();
+    if (win.end < win.start) return -1;
+    if (coverAnchor <= index || coverAnchor > win.end) {
+      coverAnchor = win.end;
+    }
+    for (let i = coverAnchor; i >= win.start; i -= 1) {
+      if (!isFreshReadyOrPending(i)) return i;
+    }
+    for (let i = coverAnchor + 1; i <= win.end; i += 1) {
+      if (!isFreshReadyOrPending(i)) {
+        coverAnchor = i;
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  // 覆盖模式单步动态泵：每次只挑当前最该用新音色合成的那一条，
+  // 合成完毕后再根据此刻最新的朗读进度重新选点，避免静态排队过期。
+  function pumpCoverSynth() {
+    if (!playing || !isCoverMode()) {
+      coverPumpRunning = false;
+      return;
+    }
+    if (!(engine() === 'local-ai' && localAiReady)) {
+      coverPumpRunning = false;
+      return;
+    }
+    if (coverPumpRunning) return;
+    const target = pickNextCoverTarget();
+    if (target < 0) return;
+    coverPumpRunning = true;
+    const myGen = coverPumpGen;
+    diag('INFO', '覆盖模式：后台用新音色合成第 ' + target + ' 句（当前朗读第 ' + index + ' 句，锚点 ' + coverAnchor + '）');
+    prepareAudio(target, true)
+      .then(() => {
+        diag('INFO', '覆盖模式：第 ' + target + ' 句新音色已就绪并替换缓存');
+      })
+      .catch(err => {
+        diag('WARN', '覆盖模式：第 ' + target + ' 句新音色合成失败: ' + errText(err));
+      })
+      .finally(() => {
+        if (myGen !== coverPumpGen) return;
+        coverPumpRunning = false;
+        if (playing && isCoverMode()) {
+          // 稍微让出事件循环，再根据最新朗读位置挑下一条
+          setTimeout(pumpCoverSynth, 0);
+        }
+      });
+  }
+
   // 连续预取后几句：当前句开始播放后就按 下一句 → 下下句 的顺序后台备好音频，
   // 不等当前句播完，句间无需等待接口/IndexedDB 读取。
   function prefetchNext() {
+    if (!playing || paused) return;
+    // 覆盖模式（电脑端已有预合成 + 强制用当前音色）：
+    // 1) 下一两句还没换上新音色但有离线语音的，提前预读到本地兜底缓存，保证句间 0 停顿；
+    // 2) 新音色通过单步动态泵从窗口最后一条慢慢往回替换，被越过就重新瞄准最后一条。
+    if (isCoverMode()) {
+      const win = coverWindowBounds();
+      for (let i = win.start; i <= Math.min(win.end, index + 2); i += 1) {
+        if (!isFreshReadyOrPending(i) && units[i] && hasPrebuilt(units[i].text, units[i].legacyText)) {
+          prepareFallbackPrebuilt(i, true).catch(() => {});
+        }
+      }
+      pumpCoverSynth();
+      return;
+    }
     // 本地 AI 可以预取实时合成；其它引擎（手机）只预取预合成音频。
     const aiOkay = engine() === 'local-ai' && localAiReady;
     const pbOkay = prefersPrebuilt() && !!prebuiltManifest;
@@ -826,17 +1105,9 @@ window.TTS = (function () {
     const cur = units[index];
     const ahead = prefetchAheadCount(index);
     audioCacheKeep = Math.max(audioCacheKeep, ahead + 4);
-    // 覆盖模式（已有预合成 + 强制实时）：从后往前入队——先做窗口里最后一句，
-    // 再倒数第二句……朗读在从前往后读，合成只要比朗读快就能一句句覆盖过去；
-    // 哪句轮到合成时已被朗读越过，enqueueSynth 会跳过它，不浪费时间。
-    // 普通朗读仍从前往后（step=1..ahead），保证马上要读的句先备好。
-    const cover = isCoverMode();
-    for (let k = 1; k <= ahead; k += 1) {
-      const step = cover ? (ahead - k + 1) : k;
+    for (let step = 1; step <= ahead; step += 1) {
       const next = index + step;
-      // 从后往前时窗口末尾可能越过书尾：跳过这一个更远的句、继续往回入队更近的，
-      // 不能整个 break（否则书末不足 ahead 句时一句都不合成）。
-      if (next >= units.length) continue;
+      if (next >= units.length) break;
       // 只读当前页时不提前合成页外句子，省算力也避免读到页外
       if (scopeEnd >= 0 && next > scopeEnd) break;
       if (onlyCurrent && cur && units[next] && cur.chapter !== undefined &&
@@ -853,46 +1124,6 @@ window.TTS = (function () {
         diag('WARN', '预取第 ' + next + ' 句失败: ' + errText(err));
       });
     }
-  }
-
-  // 首句预热：打开书籍/恢复位置、或 AI 服务就绪后，按 当前句 → 下一句 → 下下句
-  // 顺序提前合成三句。这样点“开始朗读”时第一句直接命中缓存，不必现等模型合成。
-  function prewarm(startIndex) {
-    if (playing || !units.length) return;
-    // 本地 AI 可预热实时合成；手机端只预热已经下载好的预合成音频。
-    const aiOkay = engine() === 'local-ai' && localAiReady;
-    const pbOkay = prefersPrebuilt() && !!prebuiltManifest;
-    if (!aiOkay && !pbOkay) return;
-    const warmVoice = Settings.get().ttsVoice;
-    const base = (typeof startIndex === 'number') ? startIndex : index;
-    // 当前句优先，再依次下一句、下下句
-    const order = [base];
-    const onlyCurrent = !!(Settings.get && Settings.get().onlyCurrentChapter);
-    const baseUnit = units[base];
-    const ahead = prefetchAheadCount(base);
-    audioCacheKeep = Math.max(audioCacheKeep, ahead + 4);
-    for (let step = 1; step <= ahead; step += 1) {
-      if (base + step >= units.length) break;
-      if (scopeEnd >= 0 && base + step > scopeEnd) break;
-      if (onlyCurrent && baseUnit && units[base + step] && baseUnit.chapter !== undefined &&
-          units[base + step].chapter !== undefined && baseUnit.chapter !== units[base + step].chapter) break;
-      order.push(base + step);
-    }
-    order.forEach((n, pos) => {
-      if (audioCache.has(audioCacheKey(n))) return;
-      const prebuiltHit = canPrefetchAudio(n);
-      // 手机端没有实时合成能力，没预合成的句子留给安卓系统语音，别去请求 8766。
-      if (!aiOkay && !prebuiltHit) return;
-      // 打开书就预热本来是好事，但 GPT 音色会因此把模型拉进显存；
-      // 用户还没点朗读就占几 GB，这里跳过，等真正朗读时再按需加载。
-      if (aiOkay && !prebuiltHit && isGptVoice(warmVoice) && !engineReadyFor(warmVoice)) return;
-      // warmOnly：预热失败不加入 prebuiltFailed，点朗读时仍会重试预合成。
-      prepareAudio(n, true).then(() => {
-        diag('INFO', '预热第 ' + n + ' 句完成（顺序 ' + (pos + 1) + '/' + order.length + '）');
-      }).catch(err => {
-        diag('WARN', '预热第 ' + n + ' 句失败: ' + errText(err));
-      });
-    });
   }
 
   // 切到别的 App 时（页面 hidden）趁 JS 还活跃，小批量预取几句作兜底。
@@ -929,40 +1160,86 @@ window.TTS = (function () {
     });
   }
 
-  // 切音色时把已缓存的「当前句 + 后几句」一起「过户」到新音色的缓存键下继续播完：
-  // 音频对象原样保留，不 release；缓存流水线不中断，也不整窗重做。
-  // prefetchNext 只看到缓存缺口，缺的那句用当前音色补，旧句照常读完。
-  // 关键：当前句 index 也必须过户——它正在读/刚暂停，若留在旧音色 key 下，
-  // 切音色后 audioCacheKey(index) 带了新音色、按新 key 找不到，就会被当成缺口
-  // 重新合成当前句，新音色模型还没加载时表现为「点继续读不出这一句」。
-  // 既然这句本来就在读、一定有声音，就让它用原来那句正常读完，从下一句才切新音色。
-  function carryOverCachedTail() {
+  // 把已缓存的「当前句 + 后几句」迁移保留，保证播放不中断：
+  // - toFallback=true（覆盖模式/切换强制音色）：移入 fallbackAudioCache，不占用新音色 key，
+  //   让旧音频继续照常播完，同时后台新音色从窗口末尾慢慢往回替换；
+  // - toFallback=false（普通实时朗读切音色）：过户到新 key，旧句读完后从缓存缺口补新音色。
+  function carryOverCachedTail(toFallback) {
     if (!playing) { clearUpcomingAudio(); return 0; }
     const moving = [];
+    const aborting = [];
     audioCache.forEach((entry, key) => {
       const n = parseInt(String(key).split('|')[0], 10);
-      const isCurrentAudio = !!currentAudio && entry.audio === currentAudio;
       if (!isNaN(n) && n >= index && entry.audio) {
-        // 正在播放的当前句：音频对象不动（仍在播），但仍过户到新 key，
-        // 这样暂停后 resume 按新 key 能找到它、直接播完，不会重新合成卡住。
         moving.push({ n: n, entry: entry, key: key });
+      } else if (!entry.audio && (isNaN(n) || n > index || !!currentAudio)) {
+        // 还在后台排队的旧音色未完成预取任务：直接中止释放，避免挡住新音色合成队列
+        aborting.push({ key: key, entry: entry });
       }
+    });
+    aborting.forEach(a => {
+      audioCache.delete(a.key);
+      releaseAudioEntry(a.entry);
     });
     moving.forEach(m => {
       audioCache.delete(m.key);
       m.entry.legacyVoice = true;
-      audioCache.set(audioCacheKey(m.n), m.entry);
+      if (toFallback) {
+        const fk = fallbackCacheKey(m.n);
+        if (!fallbackAudioCache.has(fk)) {
+          fallbackAudioCache.set(fk, m.entry);
+        }
+      } else {
+        audioCache.set(audioCacheKey(m.n), m.entry);
+      }
     });
     return moving.length;
   }
 
+  // 切换「已有离线语音也用当前新音色朗读」开关：
+  // 朗读中绝不中断当前正在播的音频，把已缓存音频转作兜底继续读，后台按新模式平滑接管。
+  function forceFreshVoiceChanged() {
+    if (!playing) {
+      clearAudioCache();
+      return;
+    }
+    const cover = isCoverMode();
+    const carried = carryOverCachedTail(cover);
+    // 作废旧模式下尚未发出的排队合成任务，并重置覆盖锚点
+    synthGeneration += 1;
+    synthChain = Promise.resolve();
+    coverAnchor = -1;
+    coverPumpRunning = false;
+    coverPumpGen += 1;
+    const nextVoice = Settings.get().ttsVoice;
+    if (cover) {
+      warmGptVoice(nextVoice);
+      diag('INFO', '已开启覆盖模式：保留 ' + carried + ' 句已有缓存继续朗读，后台用 ' + nextVoice + ' 从窗口末尾往回替换');
+    } else {
+      diag('INFO', '已关闭覆盖模式：保留 ' + carried + ' 句已有缓存继续朗读，后续优先使用离线语音');
+    }
+    reportSynthQueue();
+    prefetchNext();
+  }
+
   function voiceChanged() {
-    const carried = carryOverCachedTail();
+    const cover = isCoverMode();
+    const carried = carryOverCachedTail(cover);
     prebuiltFailed.clear();
     refreshPrebuilt(true);
     if (!playing) return;
+    if (cover) {
+      // 覆盖模式下换音色：作废旧音色未执行的队列，重置锚点从窗口最后一条重新往回替换
+      synthGeneration += 1;
+      synthChain = Promise.resolve();
+      coverAnchor = -1;
+      coverPumpRunning = false;
+      coverPumpGen += 1;
+    }
     if (carried > 0 && typeof callbacks.onNotice === 'function') {
-      callbacks.onNotice('已缓存的 ' + carried + ' 句按原音色读完，新音色从缓存缺口开始');
+      callbacks.onNotice(cover
+        ? '已有语音继续朗读，后台用新音色从后往前平滑替换'
+        : '已缓存的 ' + carried + ' 句按原音色读完，新音色从缓存缺口开始');
     }
     // 新音色的模型在尾巴播放期间后台加载，接上时不空等。
     // 切音色引起的加载单独显示「正在加载音色」，和普通引擎加载区分。
@@ -974,38 +1251,140 @@ window.TTS = (function () {
       warmGptVoice(nextVoice);
     }
     // 手机端没有实时合成，但切音色后仍要把新音色的预合成音频提前备好。
-    if ((engine() !== 'local-ai' || !localAiReady) &&
+    if (!cover && (engine() !== 'local-ai' || !localAiReady) &&
         (!prefersPrebuilt() || !prebuiltManifest)) return;
-    diag('INFO', '音色切换为 ' + Settings.get().ttsVoice + '，已缓存的 ' + carried + ' 句读完，缺口按新音色补');
+    diag('INFO', '音色切换为 ' + Settings.get().ttsVoice + '，已缓存的 ' + carried + ' 句继续读完' +
+      (cover ? '，覆盖模式从窗口末尾往回替换' : '，缺口按新音色补'));
+    reportSynthQueue();
     prefetchNext();
   }
 
-  function playPreparedAudio(entry, id) {
-    const audio = entry.audio;
+  let audioWatchTimer = null;
+  function clearAudioWatch() {
+    if (audioWatchTimer) { clearInterval(audioWatchTimer); audioWatchTimer = null; }
+  }
+
+  function recoverOrSkip(unit, currentIndex, id, reason, retryFn) {
+    clearAudioWatch();
+    if (!playing || id !== String(currentId)) return;
+    const key = audioCacheKey(currentIndex);
+    const bad = audioCache.get(key);
+    if (bad) {
+      audioCache.delete(key);
+      try { releaseAudioEntry(bad); } catch (e) { /* ignore */ }
+    }
+    const retryKey = currentIndex + '|' + id;
+    const tried = synthRetryCounts.get(retryKey) || 0;
+    if (tried < 1 && typeof retryFn === 'function') {
+      synthRetryCounts.set(retryKey, tried + 1);
+      diag('WARN', '第 ' + currentIndex + ' 句' + reason + '，重试一次');
+      callbacks.onStatus('正在重试本句…');
+      setTimeout(() => {
+        if (playing && id === String(currentId) && !paused) retryFn();
+      }, 250);
+      return;
+    }
+    synthRetryCounts.delete(retryKey);
+    diag('WARN', '第 ' + currentIndex + ' 句重试后仍失败（' + reason + '），跳过继续下一句');
+    if (typeof callbacks.onNotice === 'function') {
+      callbacks.onNotice('一句朗读失败已跳过：' + briefReason((unit && unit.text) || '').slice(0, 40));
+    }
+    chunkDone(id, false);
+  }
+
+  function playPreparedAudio(entry, id, onPlaybackFail) {
+    clearAudioWatch();
+    const list = (entry && entry.audios && entry.audios.length)
+      ? entry.audios
+      : (entry && entry.audio ? [entry.audio] : []);
+    if (!list.length || list.some(a => !a || a.error)) {
+      return Promise.reject(new Error('音频对象无效或加载失败'));
+    }
     activeChannel = engine() === 'ai' ? 'ai' : 'local-ai';
-    currentAudio = audio;
-    audio.onended = () => chunkDone(id);
-    // 播放进度：按页模式下长句跨两页时，让正文按字数比例提前翻到下一页。
-    // 用真实音频时间比，倍速播放同样准确；时长未知时不报。
-    audio.ontimeupdate = () => {
-      if (!playing || paused || id !== String(currentId)) return;
-      const d = audio.duration;
-      if (!d || !isFinite(d) || d <= 0) return;
-      const ratio = Math.max(0, Math.min(1, audio.currentTime / d));
-      callbacks.onProgress(ratio);
-    };
-    audio.onerror = () => {
-      const mediaError = audio.error ? ('code=' + audio.error.code + ' ' + (audio.error.message || '')) : '未知媒体错误';
-      const msg = 'AI 音频播放失败：' + mediaError + ' src=' + String(entry.src || '').slice(0, 120);
+    let segIdx = 0;
+
+    const handleFail = msg => {
+      clearAudioWatch();
+      if (!playing || id !== String(currentId)) return;
       diag('ERR', msg);
-      callbacks.onError(msg);
-      stop();
+      if (typeof onPlaybackFail === 'function') {
+        onPlaybackFail(new Error(msg));
+      } else {
+        recoverOrSkip(units[index], index, id, msg, () => speakCurrent(true));
+      }
     };
-    try { audio.currentTime = 0; } catch (e) { /* ignore */ }
-    applyPlaybackRate();
-    const p = audio.play();
-    if (!p || !p.catch) return Promise.resolve();
-    return p.catch(err => { throw new Error('调用音频播放失败: ' + errText(err)); });
+
+    const startSegment = k => {
+      clearAudioWatch();
+      segIdx = k;
+      const audio = list[k];
+      currentAudio = audio;
+      const startedAt = Date.now();
+      let lastTime = -1;
+      let lastAdvanceAt = startedAt;
+      const finishSegment = () => {
+        clearAudioWatch();
+        if (!playing || id !== String(currentId)) return;
+        if (segIdx + 1 < list.length) {
+          startSegment(segIdx + 1).catch(err => handleFail('拼接段播放失败：' + errText(err)));
+        } else {
+          chunkDone(id);
+        }
+      };
+      audio.onended = finishSegment;
+      audio.ontimeupdate = () => {
+        if (!playing || paused || id !== String(currentId)) return;
+        if (audio.currentTime !== lastTime) {
+          lastTime = audio.currentTime;
+          lastAdvanceAt = Date.now();
+        }
+        const d = audio.duration;
+        if (!d || !isFinite(d) || d <= 0) return;
+        const segRatio = Math.max(0, Math.min(1, audio.currentTime / d));
+        const ratio = list.length > 1 ? ((segIdx + segRatio) / list.length) : segRatio;
+        callbacks.onProgress(ratio);
+      };
+      audio.onerror = () => {
+        const mediaError = audio.error ? ('code=' + audio.error.code + ' ' + (audio.error.message || '')) : '未知媒体错误';
+        handleFail('AI 音频播放失败：' + mediaError);
+      };
+      // 播放卡死看门狗：捕获 Chromium/WebView2 丢失 onended 或 currentTime 长时间停滞，彻底解决读着读着静默停住
+      audioWatchTimer = setInterval(() => {
+        if (!playing || id !== String(currentId) || currentAudio !== audio) {
+          clearAudioWatch();
+          return;
+        }
+        if (paused) { lastAdvanceAt = Date.now(); return; }
+        if (audio.ended) {
+          diag('WARN', '音频已播完但丢失 ended 事件，自动推进下一句');
+          finishSegment();
+          return;
+        }
+        if (audio.currentTime !== lastTime) {
+          lastTime = audio.currentTime;
+          lastAdvanceAt = Date.now();
+          return;
+        }
+        const stalledMs = Date.now() - lastAdvanceAt;
+        const d = audio.duration;
+        const rate = Math.max(0.25, playbackRateValue());
+        const maxTotalMs = (isFinite(d) && d > 0) ? Math.max(15000, (d / rate) * 1000 + 8000) : 90000;
+        if (stalledMs > 12000 || (Date.now() - startedAt) > maxTotalMs) {
+          try { audio.pause(); } catch (e) { /* ignore */ }
+          handleFail('音频播放停滞超时（' + Math.round(stalledMs / 1000) + 's）');
+        }
+      }, 1000);
+      try { audio.currentTime = 0; } catch (e) { /* ignore */ }
+      applyPlaybackRate();
+      const p = audio.play();
+      if (!p || !p.catch) return Promise.resolve();
+      return p.catch(err => {
+        clearAudioWatch();
+        throw new Error('调用音频播放失败: ' + errText(err));
+      });
+    };
+
+    return startSegment(0);
   }
 
   function speakWithLocalAi(unit, id) {
@@ -1044,44 +1423,22 @@ window.TTS = (function () {
     currentPromise
       .then(entry => {
         if (!playing || id !== String(currentId)) return;
-        // 暂停期间合成才完成：音频已进缓存，先不要播放，恢复时再从缓存取出播放。
+        if (!entry || !entry.audio) throw new Error('音频未就绪');
         if (paused) {
           diag('INFO', '第 ' + currentIndex + ' 句在暂停期间合成完成，已缓存，恢复后播放');
           return;
         }
         diag('INFO', '第 ' + currentIndex + ' 句音频就绪，来源=' +
-          (entry.src.indexOf('data:') === 0 ? 'base64' : 'URL') +
+          (String(entry.src || '').indexOf('data:') === 0 ? 'base64' : 'URL') +
           ' 时长=' + (entry.duration || '未知') +
           (audioCache.has(audioCacheKey(currentIndex)) ? '（已预合成）' : ''));
-        return playPreparedAudio(entry, id);
+        return playPreparedAudio(entry, id, err => {
+          recoverOrSkip(unit, currentIndex, id, errText(err), () => speakWithLocalAi(units[currentIndex], id));
+        });
       })
       .catch(err => {
-        if (!playing || id !== String(currentId)) return;
-        // 关键：一句合成失败绝不代表整个 AI 服务挂了。
-        // 以前这里置 localAiReady=false，导致后面所有句都不是 local-ai，
-        // 被降级到系统语音（电脑上没中文音色→不发声、完成回调不触发→卡死），
-        // 表现为「这句卡住、后面几句也不读」。现在只针对本句处理，不动全局。
         const reason = (err && err.synthTimeout) ? '合成超时' : errText(err);
-        const retryKey = currentIndex + '|' + id;
-        const tried = synthRetryCounts.get(retryKey) || 0;
-        if (tried < 1) {
-          // 偶发失败（引擎抖动/网络瞬间中断）：重试本句一次，保证内容不丢。
-          synthRetryCounts.set(retryKey, tried + 1);
-          diag('WARN', '第 ' + currentIndex + ' 句' + reason + '，重试一次');
-          callbacks.onStatus('正在重试本句…');
-          setTimeout(() => {
-            if (playing && id === String(currentId)) speakWithLocalAi(units[currentIndex], id);
-          }, 200);
-          return;
-        }
-        // 重试仍失败：跳过这一句、直接读下一句，保证朗读连贯不中断。
-        // 只在右上角消息里记录哪句被跳过，绝不降级到没中文音色的系统语音卡住。
-        synthRetryCounts.delete(retryKey);
-        diag('WARN', '第 ' + currentIndex + ' 句重试后仍失败（' + reason + '），跳过继续下一句');
-        if (typeof callbacks.onNotice === 'function') {
-          callbacks.onNotice('一句朗读失败已跳过：' + briefReason(unit.text || '').slice(0, 40));
-        }
-        chunkDone(id);
+        recoverOrSkip(unit, currentIndex, id, reason, () => speakWithLocalAi(units[currentIndex], id));
       });
   }
 
@@ -1150,7 +1507,7 @@ window.TTS = (function () {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        text: unit.text,
+        text: speakableText(unit.text) || unit.text,
         voice: settings.ttsVoice,
         rate: settings.rate,
         pitch: settings.pitch
@@ -1167,8 +1524,7 @@ window.TTS = (function () {
         return playPreparedAudio({ audio: new Audio(src), src: src }, id);
       })
       .catch(err => {
-        callbacks.onError('AI 语音接口失败：' + err.message);
-        stop();
+        recoverOrSkip(unit, index, id, 'AI 语音接口失败：' + errText(err), () => speakWithAI(unit, id));
       });
   }
 
@@ -1179,6 +1535,13 @@ window.TTS = (function () {
     }
     const unit = units[index];
     const id = nextId();
+    // 提前跳过空句/纯空白句/纯注释标号句，防止发给 /tts 400 或突兀念出注释数字
+    const cleanText = speakableText(unit && unit.text).replace(/[\s\u200b-\u200d\ufeff]+/g, '');
+    if (!unit || !cleanText) {
+      diag('INFO', '第 ' + index + ' 句为空白或纯注释标号，自动跳过');
+      setTimeout(() => chunkDone(id, false), 0);
+      return;
+    }
     if (!silent) callbacks.onStart(unit, index);
     // 旧清单把「1.小标题」拼进正文音频：标题句本身没音频，但下一句的音频已经读过它。
     // 直接推进队列，不再用系统语音单独读一遍，避免同一标题响两次。
@@ -1188,6 +1551,52 @@ window.TTS = (function () {
           Prebuilt.isCoveredByNext(info.bookId, prebuiltVoice(), unit.text, nextUnit.text)) {
         diag('INFO', '第 ' + index + ' 句「' + unit.text + '」已包含在下一句预合成音频里，跳过避免重复朗读');
         chunkDone(id, false);
+        return;
+      }
+    }
+    // 覆盖模式（电脑端已有离线语音 + 勾选强制用当前音色）：
+    // 若当前句的新音色尚未合成就绪，但已有旧缓存或离线预合成音频，
+    // 绝不中断停等！直接播已有音频，同时后台用新音色从窗口末尾慢慢往回替换。
+    if (isCoverMode()) {
+      const currentIndex = index;
+      const freshEntry = audioCache.get(audioCacheKey(currentIndex));
+      const hasFreshReady = !!(freshEntry && freshEntry.audio && !freshEntry.legacyVoice);
+      const fbEntry = fallbackAudioCache.get(fallbackCacheKey(currentIndex));
+      const hasFbReady = !!(fbEntry && fbEntry.audio);
+      if (!hasFreshReady && (hasFbReady || hasPrebuilt(unit.text, unit.legacyText))) {
+        legacySkip = 0;
+        if (!hasFbReady && isLegacyHit(unit)) {
+          let n = 0;
+          for (let k = index + 1; k < units.length; k += 1) {
+            const next = units[k];
+            if (!next || next.chapter !== unit.chapter ||
+                !unit.legacyGroup || next.legacyGroup !== unit.legacyGroup) break;
+            n += 1;
+          }
+          legacySkip = n;
+        }
+        // 尽早后台预热新音色模型，并启动覆盖模式从窗口末尾往回替换
+        warmGptVoice(Settings.get().ttsVoice);
+        const fbPromise = hasFbReady ? Promise.resolve(fbEntry) : prepareFallbackPrebuilt(currentIndex, false);
+        if (playing && id === String(currentId)) prefetchNext();
+        fbPromise
+          .then(entry => {
+            if (!playing || id !== String(currentId)) return;
+            if (!entry || !entry.audio) throw new Error('已有语音音频无效');
+            if (paused) return;
+            diag('INFO', '覆盖模式：第 ' + currentIndex + ' 句新音色尚未就绪，先播已有音频（不停顿）');
+            readMode = entry.prebuilt ? 'prebuilt' : 'realtime';
+            if (callbacks.onStatus) callbacks.onStatus(entry.prebuilt ? '朗读中 · 离线语音' : '朗读中');
+            return playPreparedAudio(entry, id, err => {
+              releaseFallbackAt(currentIndex);
+              speakWithLocalAi(units[currentIndex], id);
+            });
+          })
+          .catch(err => {
+            diag('WARN', '覆盖模式：已有音频读取失败，回退实时合成: ' + errText(err));
+            if (!playing || id !== String(currentId)) return;
+            speakWithLocalAi(unit, id);
+          });
         return;
       }
     }
@@ -1216,18 +1625,35 @@ window.TTS = (function () {
       currentPromise
         .then(entry => {
           if (!playing || id !== String(currentId)) return;
+          if (!entry || !entry.audio) throw new Error('离线语音音频无效');
           if (paused) return; // 暂停期间只缓存，恢复时从缓存播放
-          diag('INFO', '第 ' + currentIndex + ' 句命中整本书预合成，优先播放本地 MP3（不经 AI 服务）');
-          // 明确告诉用户这句用的是本地预合成音频，不是当前音色实时合成，
-          // 免得听起来像「换了音色却没生效」而分不清到底有没有用上预合成。
+          diag('INFO', '第 ' + currentIndex + ' 句命中整本书离线语音，优先播放本地 MP3（不经 AI 服务）');
           readMode = 'prebuilt';
-          if (callbacks.onStatus) callbacks.onStatus('朗读中 · 预合成');
-          return playPreparedAudio(entry, id);
+          if (callbacks.onStatus) callbacks.onStatus('朗读中 · 离线语音');
+          return playPreparedAudio(entry, id, err => {
+            if (window.Prebuilt && Prebuilt.hashForText && info.bookId) {
+              const h = Prebuilt.hashForText(info.bookId, prebuiltVoice(), unit.text);
+              if (h) prebuiltFailed.add(h);
+            }
+            if (engine() === 'local-ai') {
+              speakWithLocalAi(units[currentIndex], id);
+            } else {
+              recoverOrSkip(unit, currentIndex, id, errText(err), () => speakCurrent(true));
+            }
+          });
         })
         .catch(err => {
-          diag('WARN', '预合成音频读取失败，回退实时合成: ' + errText(err));
+          diag('WARN', '离线语音读取失败，尝试实时合成或恢复: ' + errText(err));
           if (!playing || id !== String(currentId)) return;
-          speakWithFallback(unit, id);
+          if (window.Prebuilt && Prebuilt.hashForText && info.bookId) {
+            const h = Prebuilt.hashForText(info.bookId, prebuiltVoice(), unit.text);
+            if (h) prebuiltFailed.add(h);
+          }
+          if (engine() === 'local-ai') {
+            speakWithLocalAi(unit, id);
+          } else {
+            recoverOrSkip(unit, currentIndex, id, errText(err), () => speakCurrent(true));
+          }
         });
       return;
     }
@@ -1276,13 +1702,17 @@ window.TTS = (function () {
     if (paused) {
       paused = false;
       resumeEngine();
-      callbacks.onStatus('朗读中');
+      callbacks.onStatus(speakingStatusText());
       return;
     }
     playing = true;
     paused = false;
     const gen = ++playGeneration;
-    callbacks.onStatus('朗读中');
+    const u0 = units[index];
+    if (u0 && hasPrebuilt(u0.text, u0.legacyText) && prefersPrebuilt()) {
+      readMode = 'prebuilt';
+    }
+    callbacks.onStatus(speakingStatusText());
     // 首句立即发声，不等清单：手机首次朗读时清单要走本机 IndexedDB + 电脑网络
     // 探测（实测 1.6 秒），干等会让人以为卡住。清单在 prepareTts 时已提前后台
     // 加载；这里若已就绪 prebuiltManifest 就有值，speakCurrent 直接命中本地 MP3。
@@ -1311,12 +1741,13 @@ window.TTS = (function () {
     if (mode === 'windows') postNative({ type: 'tts-resume' });
     else if (mode === 'android' && window.AndroidTTS) window.AndroidTTS.resume();
     else if (mode === 'system' && 'speechSynthesis' in window) window.speechSynthesis.resume();
-    else if (currentAudio) currentAudio.play().catch(() => {});
+    else if (currentAudio) currentAudio.play().catch(() => { if (playing && !paused) speakCurrent(true); });
   }
 
   function pause() {
     if (!playing || paused) return;
     paused = true;
+    clearAudioWatch();
     pauseEngine();
     callbacks.onStatus('已暂停');
   }
@@ -1326,16 +1757,11 @@ window.TTS = (function () {
     // 恢复也作废旧 play 的 pending 回调，避免它和恢复朗读各读一句抢游标。
     playGeneration += 1;
     paused = false;
-    // 先写默认态：后面 speakCurrent 若还在加载音色/引擎，会再写一次加载提示把它盖回去。
-    // 原来写在最后，会把刚出现的「正在加载音色…」冲成「朗读中」，看起来像提示丢了。
-    callbacks.onStatus('朗读中');
+    callbacks.onStatus(speakingStatusText());
     const mode = activeChannel || engine();
     if (mode === 'android') {
-      // 安卓 WebView 的 pause 无法可靠恢复，重新合成当前句
       speakCurrent(true);
-    } else if ((mode === 'local-ai' || mode === 'ai') && !currentAudio) {
-      // 暂停期间音频可能刚合成完但没播放（currentAudio 为空）。
-      // 重新走 speakCurrent 会命中缓存，立刻从该句继续，不会卡住。
+    } else if ((mode === 'local-ai' || mode === 'ai') && (!currentAudio || currentAudio.ended || currentAudio.error || !currentAudio.src)) {
       speakCurrent(true);
     } else {
       resumeEngine();
@@ -1350,6 +1776,7 @@ window.TTS = (function () {
   function stop() {
     playing = false;
     paused = false;
+    clearAudioWatch();
     if (enginePollTimer) { clearInterval(enginePollTimer); enginePollTimer = null; }
     if (aiWaitTimer) { clearInterval(aiWaitTimer); aiWaitTimer = null; }
     // 播放代次 +1：让上一次 play 里还在等预合成清单的回调作废，
@@ -1392,7 +1819,6 @@ window.TTS = (function () {
   function seek(targetIndex) {
     if (playing || !units.length) return;
     index = Math.max(0, Math.min(targetIndex, units.length - 1));
-    prewarm(index);
   }
 
   function requestVoices() {
@@ -1523,11 +1949,18 @@ window.TTS = (function () {
     setUnits,
     setCallbacks: obj => Object.assign(callbacks, obj),
     refreshPrebuilt, hasPrebuilt: text => hasPrebuilt(text), clearAudioCache,
-    play, pause, resume, stop, jumpTo, seek, prewarm, prepareForBackground,
+    play, pause, resume, stop, jumpTo, seek, prepareForBackground,
     // 「仅朗读本页」：由界面按当前可见句子设置朗读队列的结束下标，-1 取消限制。
     setScopeEnd(n) { scopeEnd = Number.isFinite(n) ? n : -1; },
-    requestVoices, voiceChanged,
+    requestVoices, voiceChanged, forceFreshVoiceChanged,
+    // 悬浮条拖动时只更新播放器，新句开始时也沿用临时倍速。
+    previewPlaybackRate(value) {
+      if (previewRate === value) return;
+      previewRate = value;
+      applyPlaybackRate();
+    },
     setPlaybackRate(value) {
+      previewRate = null;
       Settings.set('playbackRate', Math.max(50, Math.min(800, Number(value) || 100)));
       applyPlaybackRate();
     },

@@ -3458,7 +3458,9 @@ class MobiFile {
     const coverOffset = Number(exth.coverOffset ?? 4294967295);
     const thumbnailOffset = Number(exth.thumbnailOffset ?? 4294967295);
     const offset = coverOffset < 4294967295 ? coverOffset : thumbnailOffset < 4294967295 ? thumbnailOffset : void 0;
-    if (offset) {
+    // 封面偏移 0 是合法值（指向第 0 张图片资源，如上海译文《罪与罚》），
+    // 旧写法 if(offset) 把 0 当假值跳过，导致这类书封面永远取不到。改为显式判空。
+    if (offset !== void 0 && offset !== null) {
       return this.loadResource(offset);
     }
     return void 0;

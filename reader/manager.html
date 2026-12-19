@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>服务管理器</title>
+<title>离线语音与服务管理</title>
 <style>
   :root {
     --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -43,26 +43,152 @@
   html, body { height: 100%; margin: 0; }
   body {
     background: var(--bg); color: var(--text); font-family: var(--font-family);
-    font-size: var(--fs-ui); line-height: 1.5; padding: 16px 18px 24px;
+    font-size: var(--fs-ui); line-height: 1.5;
+    display: flex; flex-direction: column; overflow: hidden;
   }
-  ::-webkit-scrollbar { width:0; height:0; display:none; }
-  * { scrollbar-width: none; }
-  h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
-  .sub { color: var(--muted); font-size: 12px; margin-bottom: 16px; }
+  .topbar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+    padding: 12px 18px; border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .topbar-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .topbar h1 { font-size: 16px; margin: 0; font-weight: 600; white-space: nowrap; }
+  .book-badge {
+    font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; max-width: 420px;
+  }
+  .topbar-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+  .refreshed { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+  .hub-grid {
+    flex: 1 1 auto; min-height: 0; overflow: auto;
+    display: grid; grid-template-columns: minmax(360px, 1.15fr) minmax(320px, 1fr);
+    gap: 14px; padding: 14px 18px 20px; align-items: start;
+  }
+  @media (max-width: 820px) {
+    .hub-grid { grid-template-columns: 1fr; }
+  }
+  .hub-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
   .card {
     background: var(--panel); border: 1px solid var(--border);
-    border-radius: 10px; padding: 14px 16px; margin-bottom: 16px;
+    border-radius: 10px; padding: 14px 16px; min-width: 0;
   }
-  .card h2 { font-size: 13px; margin: 0 0 12px; font-weight: 600; display:flex; align-items:center; gap:8px; }
+  .card h2 {
+    font-size: 13.5px; margin: 0; font-weight: 600;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .head-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; margin-bottom: 10px;
+  }
+  .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .btn {
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    font-family: inherit; line-height: 1.4;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.06); }
+  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
+  .btn.danger:hover:not(:disabled) { border-color: var(--danger); }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  /* 左侧：当前书籍离线语音 */
+  .pb-size {
+    font-size: 12px; color: var(--accent); background: var(--accent-soft);
+    padding: 6px 10px; border-radius: 7px; margin-bottom: 10px;
+  }
+  .pb-size[hidden] { display: none; }
+  .picker-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
+  }
+  .picker-summary { font-size: 12px; color: var(--muted); }
+  .picker-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .chapter-pick-list {
+    max-height: clamp(220px, calc(100vh - 390px), 540px);
+    min-height: 180px; overflow-y: auto; padding: 5px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+    user-select: none; -webkit-user-select: none;
+  }
+  .chapter-pick-item {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+    padding: 7px 9px; border-radius: 5px; cursor: pointer; font-size: 13px;
+    border-left: 3px solid transparent;
+  }
+  .chapter-pick-item:hover { background: var(--panel); }
+  .ch-check {
+    flex: none; width: 15px; height: 15px; border: 1px solid var(--border);
+    border-radius: 4px; background: var(--panel-2); position: relative;
+  }
+  .chapter-pick-item.picked .ch-check { background: var(--accent); border-color: var(--accent); }
+  .chapter-pick-item.picked .ch-check::after {
+    content: '✓'; position: absolute; inset: 0; color: #fff; font-size: 11px;
+    font-weight: 700; line-height: 13px; text-align: center;
+  }
+  .chapter-pick-item .ch-name {
+    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chapter-pick-item.picked { color: var(--text); font-weight: 600; }
+  .chapter-pick-item.is-current .ch-name { color: var(--accent); }
+  .cur-badge {
+    flex: none; font-size: 10px; padding: 1px 6px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent); font-weight: 600;
+  }
+  .pb-detail { flex: none; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+  .pb-voices {
+    flex: 0 0 100%; padding-left: 23px; font-size: 11px; line-height: 1.4;
+    color: var(--muted); white-space: normal;
+  }
+  .pb-voices:empty { display: none; }
+  .chapter-pick-item.pb-done { background: rgba(74, 222, 128, 0.14); border-left-color: #4ade80; }
+  .chapter-pick-item.pb-doing { background: rgba(245, 158, 11, 0.18); border-left-color: #f59e0b; }
+  .chapter-pick-item.pb-doing .ch-name::before { content: '合成中 · '; color: #bc7815; font-weight: 600; }
+  .chapter-pick-item.pb-part { background: rgba(56, 189, 248, 0.12); border-left-color: #38bdf8; }
+  .chapter-pick-item.has-remote { border-left-color: #38bdf8; }
+  .chapter-pick-item.has-local { border-left-color: #4ade80; background: rgba(74, 222, 128, .10); }
+  @keyframes chapter-locate-pulse {
+    0% { box-shadow: 0 0 0 2px var(--accent); background: var(--accent-soft); }
+    100% { box-shadow: 0 0 0 0 transparent; }
+  }
+  .chapter-pick-item.locate-flash { animation: chapter-locate-pulse 1.2s ease-out; }
+
+  .action-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .workers-row {
+    display: flex; align-items: center; gap: 10px; margin-top: 10px;
+    font-size: 12px; color: var(--muted);
+  }
+  .workers-row select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 8px; font-size: 12px; font-family: inherit;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; word-break: break-word; }
+  .hint.accent { color: var(--accent); }
+  .hint:empty { display: none; }
+  .pb-progress {
+    height: 6px; border-radius: 3px; background: var(--panel-2);
+    margin-top: 8px; overflow: hidden;
+  }
+  .pb-progress > i { border-radius: 999px; display: block; height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+  .audio-offline-note {
+    padding: 24px 14px; text-align: center; color: var(--muted);
+    border: 1px dashed var(--border); border-radius: 8px; font-size: 12.5px;
+  }
+
+  /* 右侧：服务、实时队列、预合成任务 */
   .row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
   .row:first-of-type { border-top: 0; }
-  .row .name { flex: 0 0 120px; color: var(--muted); }
-  .row .val { flex: 1; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+  .row .name { flex: 0 0 110px; color: var(--muted); font-size: 12px; }
+  .row .val { flex: 1; min-width: 0; font-size: 12.5px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; }
   .dot.up { background: var(--success); }
   .dot.down { background: var(--muted); opacity: .5; }
   .pill {
-    display:inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
+    display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
     background: var(--panel-2); color: var(--muted);
   }
   .pill.up { background: var(--accent-soft); color: var(--accent); }
@@ -70,77 +196,397 @@
   .job:first-of-type { border-top: 0; }
   .job-head { display: flex; align-items: center; gap: 8px; }
   .job-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .state { font-size: 11px; padding: 1px 8px; border-radius: 10px; background:var(--panel-2); color:var(--muted); }
+  .state { font-size: 11px; padding: 1px 8px; border-radius: 10px; background: var(--panel-2); color: var(--muted); }
   .state.running { background: var(--accent-soft); color: var(--accent); }
   .state.cancelling, .state.queued { background: rgba(255,212,59,.18); color: var(--warning); }
   .state.done { background: rgba(81,207,102,.18); color: var(--success); }
-  .btn {
-    border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
-    border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer;
-    font-family: inherit;
-  }
-  .btn:hover { border-color: var(--accent); }
-  .btn.danger { color: var(--danger); }
-  .btn:disabled { opacity: .4; cursor: default; }
   .progress { height: 5px; border-radius: 3px; background: var(--panel-2); margin-top: 8px; overflow: hidden; }
   .progress > i { display: block; height: 100%; background: var(--accent); width: 0; }
-  .job-meta { color: var(--muted); font-size: 11px; margin-top: 5px; display:flex; gap:14px; }
-  .empty { color: var(--muted); padding: 18px 0; text-align: center; }
+  .job-meta { color: var(--muted); font-size: 11px; margin-top: 5px; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  .job-err { color: var(--danger); font-size: 11px; margin-top: 6px; word-break: break-word; }
+  .job-queue { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--panel-2); }
+  .job-queue .queue-title { margin: 0 0 4px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; }
+  .job-queue .qitem { padding: 4px 0; font-size: 12px; }
+  .job-queue .qch { color: var(--muted); font-size: 11px; margin-right: 6px; }
+  .job-queue .qmore { color: var(--muted); font-size: 11px; padding-top: 4px; border-top: 1px solid var(--border); }
+  .policy-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .policy-toggle input { accent-color: var(--accent); cursor: pointer; }
+  .empty { color: var(--muted); padding: 14px 0; text-align: center; font-size: 12px; }
   .warn { color: var(--warning); }
-  .head-row { display:flex; align-items:center; justify-content:space-between; margin-bottom: 2px; }
-  .head-row h2 { margin-bottom: 0; }
-  .head-actions { display:flex; align-items:center; gap:10px; }
-  .refreshed { color: var(--muted); font-size: 11px; }
-  .queue-title { color: var(--muted); font-size: 12px; margin: 12px 0 6px; }
+  .queue-title { color: var(--muted); font-size: 12px; margin: 10px 0 6px; }
   .qitem { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; border-top: 1px solid var(--border); }
   .qitem:first-child { border-top: 0; }
-  .qtag { flex: 0 0 52px; font-size: 11px; color: var(--muted); padding-top: 1px; }
+  .qtag { flex: 0 0 54px; font-size: 11px; color: var(--muted); padding-top: 1px; }
   .qtext { flex: 1; word-break: break-word; }
   .qitem.cur .qtag { color: var(--accent); font-weight: 600; }
   .qitem.cur .qtext { color: var(--accent); }
   .qitem.next .qtext { color: var(--muted); }
+
+  /* 确认弹窗 & Toast */
+  dialog.hub-dialog {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px 20px; width: min(440px, calc(100vw - 32px));
+    box-shadow: 0 18px 48px rgba(0,0,0,.45);
+  }
+  dialog.hub-dialog::backdrop { background: rgba(0,0,0,.5); }
+  dialog.hub-dialog h3 { margin: 0 0 8px; font-size: 15px; }
+  dialog.hub-dialog p { margin: 0 0 12px; color: var(--muted); white-space: pre-wrap; font-size: 13px; }
+  dialog.hub-dialog ul {
+    margin: 0 0 14px; padding: 8px 10px 8px 22px; max-height: 180px; overflow: auto;
+    background: var(--panel-2); border-radius: 8px; font-size: 12px; color: var(--text);
+  }
+  dialog.hub-dialog .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .hub-toast {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%) translateY(10px);
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    padding: 8px 14px; border-radius: 99px; font-size: 12.5px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.35); opacity: 0; pointer-events: none;
+    transition: opacity .2s, transform .2s; z-index: 99; max-width: min(520px, calc(100vw - 32px));
+    text-align: center;
+  }
+  .hub-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
 </head>
 <body>
-  <h1>服务管理器</h1>
-  <div class="sub">只读查看本机服务与预合成任务，可取消正在进行的合成任务。</div>
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1>离线语音与服务管理</h1>
+      <span class="book-badge" id="hub-book-name">正在连接阅读器主窗口…</span>
+    </div>
+    <div class="topbar-actions">
+      <span class="refreshed" id="updated">—</span>
+      <button type="button" class="btn" id="btn-refresh-all">刷新</button>
+    </div>
+  </header>
 
-  <div class="card">
-    <div class="head-row"><h2>本机服务</h2><span class="head-actions"><button class="btn danger" id="btn-free-vram" title="停掉空闲的 GPT 音色进程，回收数 GB 显存；下次朗读会自动重新加载">释放显存</button><span class="refreshed" id="updated">—</span></span></div>
-    <div class="row"><span class="name">主服务 8765</span><span class="val" id="s-main">查询中…</span></div>
-    <div class="row"><span class="name">语音服务 8766</span><span class="val" id="s-tts">查询中…</span></div>
-    <div class="row"><span class="name">GPT 音色端口</span><span class="val" id="s-gpt">查询中…</span></div>
-    <div class="row"><span class="name">引擎状态</span><span class="val" id="s-engine">—</span></div>
-  </div>
+  <main class="hub-grid">
+    <section class="hub-col" aria-label="当前书籍离线语音">
+      <div class="card">
+        <div class="head-row">
+          <h2>当前书籍 · 离线语音</h2>
+          <span class="head-actions">
+            <button type="button" class="btn" id="btn-prebuilt-refresh">刷新状态</button>
+          </span>
+        </div>
 
-  <div class="card">
-    <div class="head-row"><h2>实时朗读</h2></div>
-    <div class="row"><span class="name">当前状态</span><span class="val" id="live-state">查询中…</span></div>
-    <div class="row"><span class="name">音色 / 耗时</span><span class="val" id="live-meta">—</span></div>
-    <div class="row"><span class="name">本次已合成</span><span class="val" id="live-total">—</span></div>
-    <div class="queue-title">合成队列 <span id="queue-count" class="pill">—</span></div>
-    <div id="live-queue"><div class="empty">暂无朗读队列</div></div>
-  </div>
+        <div id="audio-disconnected" class="audio-offline-note">
+          正在连接阅读器主窗口… 如果尚未打开主窗口，请先在阅读器中打开一本书。
+        </div>
 
-  <div class="card">
-    <div class="head-row"><h2>预合成任务</h2><button class="btn" id="btn-refresh">刷新</button></div>
-    <div id="jobs"><div class="empty">查询中…</div></div>
-  </div>
+        <div id="audio-body" hidden>
+          <div class="pb-size" id="pb-size" hidden></div>
+
+          <div class="picker-head">
+            <span class="picker-summary" id="chapter-pick-summary">未选择章节（默认整本书）</span>
+            <span class="picker-btns">
+              <button type="button" class="btn" id="btn-chapter-locate" title="把当前正在阅读的章节滚动到列表中间并高亮">定位本章</button>
+              <button type="button" class="btn" id="btn-chapter-all">全选</button>
+              <button type="button" class="btn" id="btn-chapter-fromcur">本章及之后</button>
+              <button type="button" class="btn" id="btn-chapter-none">清空</button>
+            </span>
+          </div>
+
+          <div id="chapter-pick-list" class="chapter-pick-list"></div>
+
+          <div class="action-row">
+            <button type="button" class="btn danger" id="btn-delete-chapter-audio">删除所选章节语音</button>
+          </div>
+          <div id="chapter-delete-result" class="hint" role="status"></div>
+
+          <label class="workers-row">
+            <span>并行路数</span>
+            <select id="prebuilt-workers">
+              <option value="1">1 路 · 最稳</option>
+              <option value="2">2 路 · 小显存</option>
+              <option value="3">3 路 · 较快</option>
+              <option value="4" selected>4 路 · 默认</option>
+              <option value="6">6 路 · 显存充足可试</option>
+            </select>
+          </label>
+
+          <div class="action-row">
+            <button type="button" class="btn primary" id="btn-prebuilt-start">补做未合成</button>
+            <button type="button" class="btn danger" id="btn-prebuilt-overwrite">覆盖重做</button>
+            <button type="button" class="btn" id="btn-prebuilt-cancel">取消</button>
+          </div>
+
+          <div id="prebuilt-storage" class="hint accent"></div>
+          <div class="pb-progress"><i id="prebuilt-progress-bar"></i></div>
+          <div id="prebuilt-status" class="hint">未生成离线语音。生成后朗读会直接播放本地音频，无需实时等待，手机端连接本机 8766 也能使用。</div>
+
+          <div class="action-row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+            <button type="button" class="btn danger" id="btn-prebuilt-delete-desktop">删除这本书在电脑上的离线语音（书本身保留）</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="hub-col" aria-label="任务与服务">
+      <div class="card">
+        <div class="head-row">
+          <h2>预合成任务与队列</h2>
+          <span class="head-actions">
+            <button type="button" class="btn" id="btn-clear-jobs" title="清除已完成、已取消或失败的历史任务记录" disabled>清除已结束</button>
+          </span>
+        </div>
+        <div id="jobs"><div class="empty">查询中…</div></div>
+      </div>
+
+      <div class="card">
+        <div class="head-row">
+          <h2>实时朗读队列</h2>
+          <span id="queue-count" class="pill">—</span>
+        </div>
+        <div class="row"><span class="name">当前状态</span><span class="val" id="live-state">查询中…</span></div>
+        <div class="row"><span class="name">音色 / 耗时</span><span class="val" id="live-meta">—</span></div>
+        <div class="row"><span class="name">本次已合成</span><span class="val" id="live-total">—</span></div>
+        <div class="queue-title">合成队列</div>
+        <div id="live-queue"><div class="empty">暂无朗读队列</div></div>
+      </div>
+
+      <div class="card">
+        <div class="head-row">
+          <h2>本机服务与显存</h2>
+          <span class="head-actions">
+            <button type="button" class="btn danger" id="btn-free-vram" title="停掉空闲的 GPT 音色进程，回收数 GB 显存；下次朗读会自动重新加载">释放显存</button>
+          </span>
+        </div>
+        <div class="row"><span class="name">主服务 8765</span><span class="val" id="s-main">查询中…</span></div>
+        <div class="row"><span class="name">语音服务 8766</span><span class="val" id="s-tts">查询中…</span></div>
+        <div class="row"><span class="name">GPT 音色端口</span><span class="val" id="s-gpt">查询中…</span></div>
+        <div class="row"><span class="name">引擎状态</span><span class="val" id="s-engine">—</span></div>
+        <div class="row"><span class="name">显存策略</span><span class="val"><label class="policy-toggle"><input type="checkbox" id="chk-auto-release"><span>空闲时自动释放显存</span></label> <span id="policy-hint" style="color:var(--muted);font-size:11px"></span></span></div>
+      </div>
+    </section>
+  </main>
+
+  <dialog class="hub-dialog" id="hub-confirm" aria-labelledby="dlg-heading" aria-describedby="dlg-message">
+    <h3 id="dlg-heading"></h3>
+    <p id="dlg-message"></p>
+    <ul id="dlg-chapters" hidden></ul>
+    <div class="dlg-actions">
+      <button type="button" class="btn" id="dlg-cancel" autofocus>取消</button>
+      <button type="button" class="btn danger" id="dlg-accept">确认</button>
+    </div>
+  </dialog>
+  <div class="hub-toast" id="hub-toast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
-  // 跟随阅读器主题：优先 localStorage 里的设置，默认暗色。
+  var VALID_THEMES = ['dark', 'light', 'sepia', 'ink', 'paper', 'night'];
+  function applyTheme(t) {
+    if (VALID_THEMES.indexOf(t) < 0) t = 'dark';
+    document.body.dataset.theme = t;
+  }
   try {
     var raw = localStorage.getItem('reader.settings') || localStorage.getItem('settings') || '';
     var obj = raw ? JSON.parse(raw) : {};
     var theme = (obj && (obj.theme || (obj.settings && obj.settings.theme))) || 'dark';
-    if (['dark', 'light', 'sepia', 'ink', 'paper', 'night'].indexOf(theme) < 0) theme = 'dark';
-    document.body.dataset.theme = theme;
-  } catch (e) { document.body.dataset.theme = 'dark'; }
+    applyTheme(theme);
+  } catch (e) { applyTheme('dark'); }
 
   var $ = function (id) { return document.getElementById(id); };
   var svcInfo = null;
+  var apiBase = 'http://127.0.0.1:8766';
+  var mainConnected = false;
+  var toastTimer = null;
 
+  function showToast(msg) {
+    if (!msg) return;
+    var el = $('hub-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2600);
+  }
+
+  function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
+  function escapeAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
+
+  // ---- 与阅读器主窗口的 BroadcastChannel 实时同步 ----
+  var ch = (typeof BroadcastChannel === 'function') ? new BroadcastChannel('localreader-offline-hub') : null;
+  function sendToMain(msg) {
+    if (!ch) return;
+    try { ch.postMessage(msg); } catch (e) { /* ignore */ }
+  }
+
+  function scrollToChapter(idx, smooth, flash) {
+    var list = $('chapter-pick-list');
+    if (!list) return false;
+    var item = (idx >= 0 ? list.querySelector('.chapter-pick-item[data-ch="' + idx + '"]') : null)
+      || list.querySelector('.chapter-pick-item.is-current');
+    if (!item) return false;
+    var cRect = list.getBoundingClientRect();
+    var iRect = item.getBoundingClientRect();
+    if (!cRect.height || !iRect.height) return false;
+    var targetTop = list.scrollTop + (iRect.top - cRect.top) - (cRect.height - iRect.height) / 2;
+    var maxTop = Math.max(0, list.scrollHeight - list.clientHeight);
+    var top = Math.max(0, Math.min(maxTop, targetTop));
+    if (smooth && list.scrollTo) list.scrollTo({ top: top, behavior: 'smooth' });
+    else list.scrollTop = top;
+    if (flash) {
+      item.classList.remove('locate-flash');
+      void item.offsetWidth;
+      item.classList.add('locate-flash');
+      clearTimeout(item._flashTimer);
+      item._flashTimer = setTimeout(function () { item.classList.remove('locate-flash'); }, 1250);
+    }
+    return true;
+  }
+
+  function renderMainState(st) {
+    if (!st) return;
+    mainConnected = true;
+    if (st.theme) applyTheme(st.theme);
+    if (st.apiBase) apiBase = String(st.apiBase).replace(/\/+$/, '');
+
+    var bookNameEl = $('hub-book-name');
+    if (bookNameEl) {
+      bookNameEl.textContent = st.hasBook ? (st.bookTitle || '当前书籍') : '主窗口未打开书籍';
+    }
+
+    var dis = $('audio-disconnected');
+    var body = $('audio-body');
+    if (!st.hasBook) {
+      if (dis) {
+        dis.textContent = '请先在阅读器主窗口打开一本书，即可在此选章合成与管理离线语音。';
+        dis.hidden = false;
+      }
+      if (body) body.hidden = true;
+      return;
+    }
+    if (dis) dis.hidden = true;
+    if (body) body.hidden = false;
+
+    var sizeEl = $('pb-size');
+    if (sizeEl) {
+      sizeEl.textContent = st.sizeSummaryText || '';
+      sizeEl.hidden = !st.sizeSummaryText;
+    }
+    var sumEl = $('chapter-pick-summary');
+    if (sumEl) sumEl.textContent = st.pickSummary || '未选择章节（默认整本书）';
+
+    var list = $('chapter-pick-list');
+    if (list && Array.isArray(st.chapters)) {
+      var prevScroll = list.scrollTop;
+      if (!st.chapters.length) {
+        list.innerHTML = '<div class="empty">打开书籍后可选择章节。</div>';
+      } else {
+        var html = '';
+        for (var i = 0; i < st.chapters.length; i++) {
+          var c = st.chapters[i];
+          var cls = ['chapter-pick-item'];
+          if (c.picked) cls.push('picked');
+          if (c.isCurrent) cls.push('is-current');
+          if (c.pbDone) cls.push('pb-done');
+          if (c.pbDoing) cls.push('pb-doing');
+          if (c.pbPart) cls.push('pb-part');
+          if (c.hasRemote) cls.push('has-remote');
+          if (c.hasLocal) cls.push('has-local');
+          html += '<div class="' + cls.join(' ') + '" data-ch="' + c.idx + '">' +
+            '<span class="ch-check"></span>' +
+            '<span class="ch-name" title="' + escapeAttr(c.name) + '">' + escapeHtml(c.name) + '</span>' +
+            (c.isCurrent ? '<span class="cur-badge">当前</span>' : '') +
+            '<span class="pb-detail">' + escapeHtml(c.detail || '') + '</span>' +
+            (c.voices ? ('<div class="pb-voices">' + escapeHtml(c.voices) + '</div>') : '') +
+          '</div>';
+        }
+        list.innerHTML = html;
+        list.scrollTop = prevScroll;
+      }
+    }
+
+    var wSel = $('prebuilt-workers');
+    if (wSel && st.workers && document.activeElement !== wSel) {
+      wSel.value = String(st.workers);
+    }
+
+    var btns = st.buttons || {};
+    function syncBtn(id, info) {
+      var el = $(id);
+      if (!el || !info) return;
+      if (typeof info.disabled === 'boolean') el.disabled = info.disabled;
+      if (info.text) el.textContent = info.text;
+    }
+    syncBtn('btn-delete-chapter-audio', btns.deleteChapter);
+    syncBtn('btn-prebuilt-start', btns.start);
+    syncBtn('btn-prebuilt-overwrite', btns.overwrite);
+    syncBtn('btn-prebuilt-cancel', btns.cancel);
+    syncBtn('btn-prebuilt-refresh', btns.refresh);
+    syncBtn('btn-prebuilt-delete-desktop', btns.deleteDesktop);
+
+    if ($('chapter-delete-result')) $('chapter-delete-result').textContent = st.deleteResultText || '';
+    if ($('prebuilt-storage')) $('prebuilt-storage').textContent = st.storageText || '';
+    if ($('prebuilt-status')) $('prebuilt-status').textContent = st.statusText || '';
+    if ($('prebuilt-progress-bar')) $('prebuilt-progress-bar').style.width = (st.progressWidth || '0%');
+  }
+
+  function openConfirmDialog(req) {
+    var dlg = $('hub-confirm');
+    if (!dlg || dlg.open) {
+      sendToMain({ type: 'hub-confirm-res', id: req.id, ok: false });
+      return;
+    }
+    $('dlg-heading').textContent = req.heading || '确认操作';
+    $('dlg-message').textContent = req.message || '';
+    $('dlg-accept').textContent = req.action || '确认';
+    var ul = $('dlg-chapters');
+    ul.textContent = '';
+    var titles = Array.isArray(req.titles) ? req.titles : [];
+    ul.hidden = !titles.length;
+    titles.forEach(function (t) {
+      var li = document.createElement('li');
+      li.textContent = t;
+      ul.appendChild(li);
+    });
+    dlg.returnValue = '';
+    dlg.onclose = function () {
+      sendToMain({ type: 'hub-confirm-res', id: req.id, ok: dlg.returnValue === 'yes' });
+    };
+    $('dlg-cancel').onclick = function () { dlg.close(); };
+    $('dlg-accept').onclick = function () { dlg.close('yes'); };
+    dlg.showModal();
+    ul.scrollTop = 0;
+  }
+
+  if (ch) {
+    ch.onmessage = function (ev) {
+      var d = ev && ev.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'hub-state') renderMainState(d.state);
+      else if (d.type === 'hub-toast') showToast(d.message);
+      else if (d.type === 'hub-locate') scrollToChapter(d.idx, true, true);
+      else if (d.type === 'hub-confirm-req') openConfirmDialog(d);
+    };
+  }
+
+  // 左侧交互：全部转发给主窗口执行，主窗口状态更新后会立刻回推最新快照
+  $('chapter-pick-list').addEventListener('click', function (ev) {
+    var item = ev.target && ev.target.closest ? ev.target.closest('.chapter-pick-item') : null;
+    if (!item) return;
+    sendToMain({ type: 'hub-action', action: 'toggle-chapter', idx: Number(item.getAttribute('data-ch')) });
+  });
+  $('btn-chapter-locate').onclick = function () {
+    sendToMain({ type: 'hub-action', action: 'chapter-locate' });
+  };
+  $('btn-chapter-all').onclick = function () { sendToMain({ type: 'hub-action', action: 'chapter-all' }); };
+  $('btn-chapter-fromcur').onclick = function () { sendToMain({ type: 'hub-action', action: 'chapter-fromcur' }); };
+  $('btn-chapter-none').onclick = function () { sendToMain({ type: 'hub-action', action: 'chapter-none' }); };
+  $('btn-delete-chapter-audio').onclick = function () { sendToMain({ type: 'hub-action', action: 'delete-chapter-audio' }); };
+  $('prebuilt-workers').onchange = function () {
+    sendToMain({ type: 'hub-action', action: 'set-workers', value: this.value });
+  };
+  $('btn-prebuilt-start').onclick = function () { sendToMain({ type: 'hub-action', action: 'prebuilt-start' }); };
+  $('btn-prebuilt-overwrite').onclick = function () { sendToMain({ type: 'hub-action', action: 'prebuilt-overwrite' }); };
+  $('btn-prebuilt-cancel').onclick = function () { sendToMain({ type: 'hub-action', action: 'prebuilt-cancel' }); };
+  $('btn-prebuilt-refresh').onclick = function () {
+    sendToMain({ type: 'hub-action', action: 'prebuilt-refresh' });
+    load();
+  };
+  $('btn-prebuilt-delete-desktop').onclick = function () { sendToMain({ type: 'hub-action', action: 'delete-book-audio' }); };
+
+  // ---- 右侧：本机服务 / 实时朗读 / 预合成任务 ----
   function statusHtml(up, detail) {
     var cls = up ? 'up' : 'down';
     var txt = up ? '运行中' : '未运行';
@@ -148,13 +594,9 @@
       (detail ? ' <span style="color:var(--muted)">' + detail + '</span>' : '');
   }
 
-  // 端口与引擎状态直接读 8766 /health：8765 的聚合接口只探 9880~9883，
-  // 新加的 v2pp 音色（9884~9899）永远显示未运行；且它串行探端口要 10 秒，
-  // 读 /health 的 1.5 秒超时也会让引擎信息变空、误显示「空闲」。
   function renderServices(info, e) {
     e = e || {};
     var addr = info && info.addresses && info.addresses[0];
-    // 能打开这个页面就说明 8765 活着，不必再走慢聚合接口。
     $('s-main').innerHTML = statusHtml(true, addr ? '局域网 ' + addr : '');
     $('s-tts').innerHTML = statusHtml(!!e.ok);
     var ports = e.gptPortsReady || {};
@@ -169,17 +611,19 @@
       return p + (label ? '(' + label + ')' : '');
     });
     $('s-gpt').innerHTML = statusHtml(alive.length > 0,
-      alive.length ? labels.join('、') : '按需加载中');
+      alive.length ? labels.join('、') : '未加载（按需启动）');
 
     var eng = [];
     var loadingVoices = e.gptLoadingVoices || [];
     if (loadingVoices.length) {
-      // 专属音色正在加载：说清楚是哪个音色，别笼统说「引擎加载」
-      eng.push('<span class="warn">音色加载中…（' + loadingVoices.map(function (v) { return v.name; }).join('、') + '）</span>');
+      eng.push('<span class="warn">音色加载中…（' + loadingVoices.map(function (v) { return escapeHtml(v.name); }).join('、') + '）</span>');
     } else if (e.gptLoadingEngine || e.gptLoading) {
       eng.push('<span class="warn">引擎加载中…</span>');
-    } else if (e.gptReady || e.gptV4Ready) eng.push('就绪');
-    else eng.push('空闲（按需加载）');
+    } else if (alive.length > 0 || e.gptReady || e.gptV4Ready) {
+      eng.push(alive.length > 0 ? ('就绪（已加载 ' + alive.length + ' 个音色）') : '就绪');
+    } else {
+      eng.push(e.ok ? '空闲（按需加载）' : '—');
+    }
     $('s-engine').innerHTML = eng.join(' ');
   }
 
@@ -224,31 +668,106 @@
 
   var stateLabel = { running: '正在合成', queued: '排队中', cancelling: '取消中', cancelled: '已取消', done: '已完成', failed: '失败', error: '错误' };
 
-  function renderJobs(list) {
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    if (sec < 60) return sec + ' 秒';
+    var m = Math.floor(sec / 60), s = sec % 60;
+    if (m < 60) return m + ' 分' + (s ? (' ' + s + ' 秒') : '');
+    var h = Math.floor(m / 60); m = m % 60;
+    return h + ' 小时' + (m ? (' ' + m + ' 分') : '');
+  }
+
+  function renderJobs(list, unreachable) {
     var box = $('jobs');
+    var clearBtn = $('btn-clear-jobs');
+    if (unreachable) {
+      if (clearBtn) clearBtn.disabled = true;
+      box.innerHTML = '<div class="empty">语音服务未运行，无法查询预合成任务</div>';
+      return;
+    }
     if (!list || !list.length) {
+      if (clearBtn) clearBtn.disabled = true;
       box.innerHTML = '<div class="empty">当前没有预合成任务</div>';
       return;
     }
+    var hasFinished = list.some(function (j) { return j.state !== 'running' && j.state !== 'cancelling'; });
+    if (clearBtn) clearBtn.disabled = !hasFinished;
+    var sorted = list.slice().sort(function (a, b) {
+      var ar = (a.state === 'running' || a.state === 'cancelling') ? 0 : 1;
+      var br = (b.state === 'running' || b.state === 'cancelling') ? 0 : 1;
+      if (ar !== br) return ar - br;
+      return (Number(b.startedAt) || 0) - (Number(a.startedAt) || 0);
+    });
     var html = '';
-    list.forEach(function (j) {
+    var nowSec = Date.now() / 1000;
+    sorted.forEach(function (j) {
       var pct = j.total > 0 ? Math.min(100, Math.round(j.done * 100 / j.total)) : 0;
       var st = stateLabel[j.state] || j.state || '—';
+      var isRunning = j.state === 'running' || j.state === 'cancelling';
       var canCancel = j.state === 'running' || j.state === 'queued';
       var meta = [];
-      if (j.total) meta.push(j.done + ' / ' + j.total + ' 句');
+      if (j.total) meta.push(j.done + ' / ' + j.total + ' 句（' + pct + '%）');
+      if (j.reused > 0) meta.push('复用 ' + j.reused + ' 句');
+      if (j.workers > 1 && isRunning) meta.push(j.workers + ' 路并行');
+      var newlyDone = Math.max(0, (Number(j.done) || 0) - (Number(j.reused) || 0));
+      var elapsed = j.startedAt ? Math.max(0, (isRunning ? nowSec : (j.finishedAt || nowSec)) - j.startedAt) : 0;
+      if (isRunning && elapsed >= 5 && newlyDone >= 2) {
+        var spm = newlyDone / (elapsed / 60);
+        meta.push('约 ' + spm.toFixed(1) + ' 句/分');
+        var remain = Math.max(0, (Number(j.total) || 0) - (Number(j.done) || 0));
+        if (remain > 0 && spm > 0) meta.push('预计剩余 ' + fmtDuration(remain / spm * 60));
+      } else if (!isRunning && elapsed >= 1) {
+        meta.push('耗时 ' + fmtDuration(elapsed));
+      }
       if (j.errors) meta.push('<span class="warn">' + j.errors + ' 处错误</span>');
-      if (j.loadingVoice) meta.push('<span class="warn">音色加载中…（' + j.loadingVoice + '）</span>');
-      else if (j.engineLoading) meta.push('<span class="warn">加载语音引擎中…</span>');
-      meta.push('音色 ' + (j.voiceName || j.voice || '—'));
+      if (j.loadingVoice) meta.push('<span class="warn">音色加载中…（' + escapeHtml(j.loadingVoice) + '）</span>');
+      else if (j.engineLoading && isRunning) meta.push('<span class="warn">加载语音引擎中…</span>');
+      meta.push('音色 ' + escapeHtml(j.voiceName || j.voice || '—'));
+
+      var qHtml = '';
+      if (isRunning) {
+        var acts = Array.isArray(j.activeItems) ? j.activeItems : [];
+        if (!acts.length && j.currentText) {
+          acts = [{ text: j.currentText, chapter: j.currentChapter, chapterTitle: '' }];
+        }
+        var qPrev = Array.isArray(j.queuePreview) ? j.queuePreview : [];
+        var qLen = Number(j.queueLen) || qPrev.length;
+        if (acts.length || qPrev.length) {
+          var rows = '';
+          acts.forEach(function (it) {
+            var chTag = it.chapterTitle ? ('<span class="qch">[' + escapeHtml(it.chapterTitle) + ']</span>') : '';
+            rows += '<div class="qitem cur">' +
+              '<span class="qtag">正在合成</span>' +
+              '<span class="qtext" title="' + escapeAttr(it.text || '') + '">' + chTag + escapeHtml(it.text || '') + '</span>' +
+            '</div>';
+          });
+          qPrev.forEach(function (it, idx) {
+            var chTag = it.chapterTitle ? ('<span class="qch">[' + escapeHtml(it.chapterTitle) + ']</span>') : '';
+            rows += '<div class="qitem next">' +
+              '<span class="qtag">接下来 ' + (idx + 1) + '</span>' +
+              '<span class="qtext" title="' + escapeAttr(it.text || '') + '">' + chTag + escapeHtml(it.text || '') + '</span>' +
+            '</div>';
+          });
+          var more = Math.max(0, qLen - qPrev.length);
+          qHtml = '<div class="job-queue">' +
+            '<div class="queue-title"><span>合成队列</span><span class="pill">' + (qLen ? ('待合成 ' + qLen + ' 句') : '收尾中') + '</span></div>' +
+            rows +
+            (more > 0 ? '<div class="qmore">… 还有 ' + more + ' 句排队中</div>' : '') +
+          '</div>';
+        }
+      }
+      var errHtml = j.lastError ? ('<div class="job-err">最近错误：' + escapeHtml(j.lastError) + '</div>') : '';
+
       html += '<div class="job">' +
         '<div class="job-head">' +
           '<span class="job-title" title="' + escapeAttr(j.bookName || '') + '">' + escapeHtml(j.bookName || j.bookId || '未命名') + '</span>' +
           '<span class="state ' + escapeAttr(j.state) + '">' + escapeHtml(st) + '</span>' +
-          (canCancel ? '<button class="btn danger" data-cancel="1" data-book="' + escapeAttr(j.bookId) + '" data-voice="' + escapeAttr(j.voice) + '">取消</button>' : '') +
+          (canCancel ? '<button type="button" class="btn danger" data-cancel="1" data-book="' + escapeAttr(j.bookId) + '" data-voice="' + escapeAttr(j.voice) + '">取消</button>' : '') +
         '</div>' +
         '<div class="progress"><i style="width:' + pct + '%"></i></div>' +
         '<div class="job-meta">' + meta.map(function (m) { return '<span>' + m + '</span>'; }).join('') + '</div>' +
+        errHtml +
+        qHtml +
       '</div>';
     });
     box.innerHTML = html;
@@ -257,13 +776,10 @@
     });
   }
 
-  function escapeHtml(s) { return String(s).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
-  function escapeAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
-
   function cancelJob(bookId, voice, btn) {
     if (!btn || btn.disabled) return;
     btn.disabled = true; btn.textContent = '取消中…';
-    fetch('http://127.0.0.1:8766/prebuilt/cancel', {
+    fetch(apiBase + '/prebuilt/cancel', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ bookId: bookId, voice: voice })
     }).then(function (r) { return r.json(); })
@@ -277,31 +793,62 @@
       .then(function (d) { svcInfo = d; return d; })
       .catch(function () { return null; });
 
-    fetch('http://127.0.0.1:8766/health', { cache: 'no-store' })
+    fetch(apiBase + '/health', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (h) { renderServices(svcInfo, h); })
       .catch(function () { renderServices(svcInfo, null); });
 
-    fetch('http://127.0.0.1:8766/live/status', { cache: 'no-store' })
+    fetch(apiBase + '/live/status', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(renderLive)
       .catch(function () { renderLive(null); });
 
-    fetch('http://127.0.0.1:8766/prebuilt/jobs', { cache: 'no-store' })
+    fetch(apiBase + '/prebuilt/jobs', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
-      .then(function (d) { renderJobs((d && d.jobs) || []); })
-      .catch(function () { renderJobs([]); });
+      .then(function (d) { renderJobs((d && d.jobs) || [], false); })
+      .catch(function () { renderJobs([], true); });
+
+    fetch(apiBase + '/gpt/policy', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var chk = $('chk-auto-release');
+        if (chk && d && typeof d.autoRelease === 'boolean') chk.checked = d.autoRelease;
+      })
+      .catch(function () {});
 
     $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   }
 
-  $('btn-refresh').onclick = load;
+  $('btn-refresh-all').onclick = function () {
+    sendToMain({ type: 'hub-action', action: 'prebuilt-refresh' });
+    load();
+  };
 
-  // 释放显存：停掉空闲的 GPT 音色进程，释放数 GB 显存；下次用该音色会自动重新加载。
+  $('btn-clear-jobs').onclick = function () {
+    var btn = this;
+    btn.disabled = true;
+    fetch(apiBase + '/prebuilt/jobs/clear', { method: 'POST' })
+      .then(function () { load(); })
+      .catch(function () { btn.disabled = false; });
+  };
+
+  $('chk-auto-release').onchange = function () {
+    var on = !!this.checked;
+    var hint = $('policy-hint');
+    fetch(apiBase + '/gpt/policy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoRelease: on })
+    }).then(function (r) { return r.json(); })
+      .then(function () {
+        if (hint) { hint.textContent = on ? '已开启' : '已关闭（常驻显存）'; setTimeout(function () { hint.textContent = ''; }, 2500); }
+      })
+      .catch(function () { if (hint) hint.textContent = '保存失败'; });
+  };
+
   $('btn-free-vram').onclick = function () {
     var btn = this, old = btn.textContent;
     btn.disabled = true; btn.textContent = '释放中…';
-    fetch('http://127.0.0.1:8766/gpt/release', {
+    fetch(apiBase + '/gpt/release', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ force: true })
     }).then(function (r) { return r.json(); })
@@ -316,8 +863,25 @@
         setTimeout(function () { btn.disabled = false; btn.textContent = old; }, 2500);
       });
   };
+
+  // 启动握手：向主窗口要一次最新状态，定时发心跳保活；关窗时立即通知主窗口停止推送
+  function hello() { sendToMain({ type: 'hub-hello' }); }
+  function bye() { sendToMain({ type: 'hub-bye' }); }
+  hello();
+  window.addEventListener('focus', function () { hello(); load(); });
+  window.addEventListener('pagehide', bye);
+  window.addEventListener('beforeunload', bye);
+  setTimeout(function () {
+    if (!mainConnected && $('hub-book-name')) {
+      $('hub-book-name').textContent = '未检测到打开的阅读器主窗口';
+    }
+  }, 1500);
   load();
   setInterval(load, 2000);
+  setInterval(function () {
+    if (mainConnected) sendToMain({ type: 'hub-ping' });
+    else hello();
+  }, 4000);
 })();
 </script>
 </body>

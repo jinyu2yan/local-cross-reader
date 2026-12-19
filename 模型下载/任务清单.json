@@ -1,25 +1,15 @@
 {
-  "_说明": "下载任务清单。别人克隆仓库后双击「打开下载管理器.bat」，这里的内置任务会直接显示，可开始/暂停/继续。你也可以点网页下方「添加任务」填入任意直链。path 相对项目根目录；size 填 0 表示自动从服务器识别。下载完点网页上的「一键体检」看是否全部就绪。",
   "tasks": [
     {
-      "id": "voicepack",
-      "name": "① 音色资产包（19 个 GPT 音色，约 4.8GB，需作者提供直链）",
-      "url": "",
-      "path": "模型下载/音色资产包.zip",
-      "size": 0,
+      "id": "aishell3",
+      "name": "普通话多音色 · AISHELL-3",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-zh-aishell3.tar.bz2",
+      "size": 146922607,
+      "sha256": "c476bd76d7a25171014bdc1e3a38422f5af2045f43852d90dc4df67660482e20",
+      "path": "模型下载/vits-zh-aishell3.tar.bz2",
       "extract": true,
-      "extract_to": "ai-voice/GPT-SoVITS-v5/GPT-SoVITS-v5-20261006",
-      "note": "作者用「打包音色资产.py」生成，含当前 19 个音色的参考音频池、底座权重与全部微调权重，约 4.8GB。单文件超过 GitHub Release 2GiB 上限，必须放网盘/对象存储拿直链。请把直链填进这个任务的 url（或用下方表单新增），下载后自动解压装配。需要下面的 GPT-SoVITS 整合包作为底座。"
-    },
-    {
-      "id": "gptsovits",
-      "name": "② GPT-SoVITS v5 整合包（高级音色底座，约 22GB，需显卡）",
-      "url": "",
-      "path": "ai-voice/GPT-SoVITS-v5-20261006.7z",
-      "size": 0,
-      "extract": true,
-      "extract_to": "ai-voice/GPT-SoVITS-v5",
-      "note": "第三方整合包无稳定公开直链，需自行从 ModelScope/HuggingFace 下载官方整合包（MIT 许可）；约 22GB，GitHub 仓库/Release/LFS 都放不下，请用网盘/对象存储。解压后目录应为 ai-voice/GPT-SoVITS-v5/GPT-SoVITS-v5-20261006。需要 N 卡。装完再装①音色资产包即可全部音色就绪。"
+      "extract_to": "ai-voice",
+      "note": "来自 sherpa-onnx 官方仓库。无需独立显卡。下载后自动校验、解压。完成后点一键体检，再重开阅读器选择音色。"
     }
   ]
 }

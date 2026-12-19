@@ -3,7 +3,11 @@
 window.BookSettings = (function () {
   const KEY = 'reader.booksettings.v1';
   // 外观参数：按书 + 按模式分开保存
-  const LOOK_KEYS = ['size', 'line', 'para', 'margin', 'font'];
+  const LOOK_KEYS = ['size', 'line', 'autoLine', 'lineMultiplier', 'para', 'margin', 'font'];
+  const LAST_RATIO = 'reader.lastAutoLineRatio';
+  function rememberRatio(value) {
+    try { localStorage.setItem(LAST_RATIO, String(value)); } catch (_) {}
+  }
   const MODES = ['page', 'scroll'];
 
   let data = {};
@@ -37,11 +41,28 @@ window.BookSettings = (function () {
   }
 
   // 把这本书这个模式的外观参数应用到全局 Settings（供 CSS 变量和控件读取）。
+  // 每个键都要有确定的值：本书设过就用本书的，没设过就回落全局默认，
+  // 绝不能留下上一本书的值——否则切到一本没调过的书会串字号/行距。
   function apply(bookId, mode) {
     const src = bucket(bookId, mode);
+    const defs = (window.Settings && Settings.defaults) ? Settings.defaults() : {};
+    if (window.Settings) defs.autoLine = !!Settings.get().autoLineDefault;
+    // 只有首次启用时才取最近一本自动行距书的值。手动书不改变这个起点。
+    const other = get(bookId, mode === 'scroll' ? 'page' : 'scroll');
+    let last = 0;
+    try { last = Number(localStorage.getItem(LAST_RATIO)); } catch (_) {}
+    defs.lineMultiplier = other.lineMultiplier || last || defs.lineMultiplier;
     LOOK_KEYS.forEach(key => {
-      if (src[key] !== undefined && src[key] !== null) setLocal(key, src[key]);
+      const v = (src[key] !== undefined && src[key] !== null) ? src[key] : defs[key];
+      if (v !== undefined && v !== null) setLocal(key, v);
     });
+    if (Settings.get().autoLine) {
+      const ratio = Settings.lineRatio();
+      if (src.lineMultiplier == null || src.autoLine == null) {
+        src.autoLine = true;
+        set(bookId, mode, 'lineMultiplier', ratio);
+      } else rememberRatio(ratio);
+    }
   }
 
   // 用户改动外观参数：写入当前书当前模式。
@@ -49,6 +70,11 @@ window.BookSettings = (function () {
     if (LOOK_KEYS.indexOf(key) < 0) return;
     const b = bucket(bookId, mode);
     b[key] = value;
+    if (key === 'lineMultiplier') rememberRatio(value);
+    if (key === 'autoLine' && value) {
+      b.lineMultiplier = Settings.lineRatio();
+      rememberRatio(b.lineMultiplier);
+    }
     b.updatedAt = Date.now();
     save();
   }
@@ -79,6 +105,7 @@ window.BookSettings = (function () {
     if (!obj || typeof obj !== 'object') return false;
     let changed = false;
     Object.keys(obj).forEach(id => {
+      if (id.indexOf('__') === 0) return;
       const remoteBook = obj[id];
       if (!remoteBook || typeof remoteBook !== 'object') return;
       const localBook = data[id];
@@ -100,6 +127,7 @@ window.BookSettings = (function () {
   function updatedAt() {
     let latest = 0;
     Object.keys(data).forEach(id => {
+      if (id.indexOf('__') === 0) return;
       MODES.forEach(mode => {
         const t = Number((data[id][mode] || {}).updatedAt || 0);
         if (t > latest) latest = t;

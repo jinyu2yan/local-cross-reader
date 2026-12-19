@@ -117,6 +117,8 @@ def _find_gpt_package():
         if (os.path.exists(os.path.join(pkg, "launch_api.py")) and
                 os.path.exists(os.path.join(pkg, "runtime", "python.exe"))):
             return pkg
+        if os.path.isfile(os.path.join(cur, "模型下载", "任务清单.json")):
+            break
     return None
 
 
@@ -507,6 +509,8 @@ GPT_VOICES = [
     ("gpt_cn_manbo",      "曼波·中文口播",       "refs/cn_manbo.wav",        "终于吃到北京烤鸭的兄弟们", "zh", None),
     ("gpt_bili_yunxi",    "B站·云希风解说男声",   "refs/cn_male_steady.wav",  "安徽六岁女童被伤案告破女童母亲及同居男子被拘", "zh", None),
     ("gpt_wushi",         "巫师财经·解说男声",   "refs/cn_wushi.wav",        "很多脏事儿，在东南亚，执法者是会亲自下场参与这门生意的，这为后面他的布局买下了伏笔。", "zh", None),
+    ("gpt_qihai",         "七海·中文女声", "refs/voices/gpt_qihai/ref_01.wav", "哦，哎，我今天用这个身体乳好香啊，我，我前几天用的是我之前买的那个试用装，给我涂得晕车了。", "zh", None),
+    ("gpt_xingtong",      "星瞳·中文女声", "refs/voices/gpt_xingtong/ref_01.wav", "就是我很害怕别人触碰我的，尤其是脚什么的，我还没有做过足浴呢，虽然说我在这里打工。", "zh", None),
     ("gpt_shijuju",       "诗歌剧·v4微调模型",   "refs/cn_shijuju.wav",      "有些人见了面也不知该说些什么。", "zh", 9883),
     ("gpt_xiangzi",       "丰川祥子（白祥）·v2ProPlus", "refs/cn_xiangzi.wav", "あなたと空を見上げるのは、いつも夏でしたわね。", "ja", 9886),
     ("gpt_uhika",         "三角初华·v2ProPlus", "refs/cn_uhika.wav", "ういかは、ひとりで食べるには少し多めのお菓子をつかんで。", "ja", 9887),
@@ -636,6 +640,29 @@ def pick_gpt_ref(voice_cfg):
     return random.choice(pool) if pool else (ref_rel, prompt, lang)
 
 
+def realtime_source(payload):
+    """旧客户端可能把一小段的音频标成整段，只允许注释和空白差异。"""
+    spoken = (payload.get("text") or "").strip()
+    raw = (payload.get("prebuiltText") or "").strip()
+    clean = re.sub(r"[①-⑳⑴-⒇❶-❿]", "", raw)
+    clean = re.sub(r"[\[【〔]\s*注\s*[0-9]{1,3}\s*[\]】〕]", "", clean)
+    clean = re.sub(r"(?<=[一-鿿，。！？；：、”’》）】])(?:\[[0-9]{1,3}\]|〔[0-9]{1,3}〕)", "", clean)
+    return raw if clean.split() == spoken.split() else spoken
+
+
+def gpt_input(text):
+    """本机 api.py 按换行推理。长中文优先在接近中间的标点处切开。"""
+    def split_line(line):
+        if len(line) <= 50 or not re.search(r"[一-鿿]", line):
+            return [line]
+        mid = len(line) // 2
+        breaks = [m.end() for m in re.finditer(r'[。！？；，：、,;!?]+[”’」』）》]*', line)
+                  if len(line) // 3 <= m.end() <= len(line) * 2 // 3]
+        pos = min(breaks, key=lambda n: abs(n - mid), default=mid)
+        return split_line(line[:pos]) + split_line(line[pos:])
+    return "\n".join(part for line in text.split("\n") for part in split_line(line))
+
+
 class TtsApp:
     @staticmethod
     def _looks_wav(data):
@@ -643,6 +670,8 @@ class TtsApp:
 
     def __init__(self, cache_dir):
         self.cache_dir = cache_dir
+        self.aishell_lock = threading.Lock()
+        self.aishell_model = None
         os.makedirs(cache_dir, exist_ok=True)
         # 实时朗读散装 wav 缓存上限：超过就按最旧优先删，防止几天堆到几个 GB。
         # prebuilt/ 子目录是用户的预合成成果，绝对不碰。
@@ -691,18 +720,78 @@ class TtsApp:
         except Exception as e:
             log("清理音频缓存失败: %s" % e, "WARN")
 
+    def aishell_dir(self):
+        from pathlib import Path
+        for base in Path(HERE).parents:
+            if (base / "模型下载" / "任务清单.json").is_file():
+                folder = base / "ai-voice" / "vits-zh-aishell3"
+                if all((folder / name).is_file() for name in
+                       ("vits-aishell3.onnx", "tokens.txt", "lexicon.txt",
+                        "phone.fst", "date.fst", "number.fst")):
+                    return folder
+                break
+        return None
+
     def voices(self):
         result = []
-        # GPT-SoVITS 角色音色（零样本克隆 + v4 微调，统一中文模型发音）
-        for cfg in GPT_VOICES:
-            result.append({"id": cfg[0], "name": cfg[1] + "（本地模型）"})
+        if self.aishell_dir():
+            result.extend({"id": "aishell_%d" % i, "name": "普通话 · %03d" % (i+1)}
+                          for i in range(174))
+        pkg = _find_gpt_package()
+        if pkg:
+            for cfg in GPT_VOICES:
+                if _gpt_ref_pool(cfg[0]) or os.path.isfile(os.path.join(pkg, cfg[2])):
+                    result.append({"id": cfg[0], "name": cfg[1] + "（本地模型）"})
         return result
 
-    def synth(self, text, voice, rate):
+    def _aishell(self, text, voice, rate, fresh):
+        import io
+        from pathlib import Path
+        folder = self.aishell_dir()
+        if not folder:
+            raise ValueError("请先在朗读设置中安装普通话多音色包，或选择系统语音")
+        sid = int(voice.split("_")[1])
+        if not 0 <= sid < 174:
+            raise ValueError("音色编号超出范围")
+        speed = max(0.5, min(2.0, float(rate or 100) / 100))
+        key = hashlib.sha256(f"{voice}|{speed}|{text}".encode()).hexdigest()
+        path = Path(self.cache_dir) / ("aishell_" + key + ".wav")
+        with self.aishell_lock:
+            if not fresh and path.is_file():
+                data = path.read_bytes()
+            else:
+                if self.aishell_model is None:
+                    # sherpa 的 FST 加载器在 Windows 下需要不含中文的相对路径。
+                    d = Path(os.path.relpath(folder))
+                    vits = sherpa_onnx.OfflineTtsVitsModelConfig(
+                        model=str(d/"vits-aishell3.onnx"), tokens=str(d/"tokens.txt"),
+                        lexicon=str(d/"lexicon.txt"))
+                    config = sherpa_onnx.OfflineTtsConfig(
+                        model=sherpa_onnx.OfflineTtsModelConfig(vits=vits, num_threads=3),
+                        rule_fsts=",".join(str(d/f) for f in ("phone.fst","date.fst","number.fst")))
+                    if not config.validate():
+                        raise RuntimeError("普通话模型文件不完整，请重新安装")
+                    self.aishell_model = sherpa_onnx.OfflineTts(config)
+                audio = self.aishell_model.generate(text, sid=sid, speed=speed)
+                if not len(audio.samples):
+                    raise ValueError("没有可朗读的内容")
+                buf = io.BytesIO()
+                sf.write(buf, audio.samples, audio.sample_rate, format="WAV", subtype="PCM_16")
+                data = buf.getvalue()
+                temp = path.with_suffix(".tmp")
+                temp.write_bytes(data)
+                os.replace(temp, path)
+        return path.name, data, sf.info(io.BytesIO(data)).duration, "audio/wav"
+
+    def synth(self, text, voice, rate, fresh=False):
         text = (text or "").strip()
         if not text:
             raise ValueError("文本为空")
-        voice = str(voice)
+        voice = str(voice or "")
+        if re.fullmatch(r"aishell_[0-9]{1,3}", voice):
+            return self._aishell(text, voice, rate, fresh)
+        if not _find_gpt_package():
+            return self._aishell(text, "aishell_0", rate, fresh)
         # 已移除 Kokoro 系统音色：非 GPT 音色（旧设置里的数字、空值等）统一回退到
         # 零样本中文口播音色，避免老设备/重置后的默认音色朗读失败。
         if voice not in GPT_VOICE_MAP:
@@ -711,9 +800,9 @@ class TtsApp:
         # 专属端口（微调音色）固定路由；零样本音色轮询 v2 进程池。
         fixed_port = cfg[5] if len(cfg) > 5 else None
         force_url = ("http://127.0.0.1:%d" % fixed_port) if fixed_port else None
-        return self._synth_gpt(text, rate, cfg, force_url=force_url)
+        return self._synth_gpt(text, rate, cfg, force_url=force_url, fresh=fresh)
 
-    def _synth_gpt(self, text, rate, voice_cfg, force_url=None):
+    def _synth_gpt(self, text, rate, voice_cfg, force_url=None, fresh=False):
         """GPT-SoVITS 零样本音色：按音色带参考音频参数调用本地整合包 API。
         每个请求自带 ref，音色之间互不干扰，也无需 change_refer 全局切换。
         voice_cfg = (id, 显示名, 参考音频相对路径, 参考文本, 参考语言)
@@ -735,10 +824,11 @@ class TtsApp:
             speed = max(0.5, min(2.0, float(rate) / 100.0))
         except (TypeError, ValueError):
             speed = 1.0
+        text = gpt_input(text)
         key = hashlib.md5(("%s|%s|%s" % (vid, text, speed)).encode("utf-8")).hexdigest()
         base = "gpt_" + key
         cached = None
-        for ext in (".wav", ".mp3"):
+        for ext in (() if fresh else (".wav", ".mp3")):
             p = os.path.join(self.cache_dir, base + ext)
             if os.path.exists(p):
                 cached = (p, ext)
@@ -835,8 +925,14 @@ class TtsApp:
                 raise RuntimeError("GPT-SoVITS 返回了空音频：" + str(data[:200]))
             ext = ".mp3" if (data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")) else ".wav"
             wav_path = os.path.join(self.cache_dir, base + ext)
-            with open(wav_path, "wb") as f:
-                f.write(data)
+            tmp_audio = wav_path + ".tmp." + str(threading.get_ident())
+            try:
+                with open(tmp_audio, "wb") as f:
+                    f.write(data)
+                os.replace(tmp_audio, wav_path)
+            finally:
+                if os.path.isfile(tmp_audio):
+                    os.remove(tmp_audio)
         mime = "audio/mpeg" if ext == ".mp3" else "audio/wav"
         duration = None
         try:
@@ -858,6 +954,13 @@ class PrebuiltManager:
         self.app = app
         self.root = root
         os.makedirs(root, exist_ok=True)
+        self._deleting = set()
+        # 独立锁让进度查询不必排在持有清单锁的删除任务后面。
+        self._progress_lock = threading.Lock()
+        self._index_lock = threading.Lock()
+        self._delete_progress = {}
+        self._workers_by_key = {}
+        self._delete_epoch = {}
         self.jobs = {}          # key -> {state,total,done,errors,startedAt,finishedAt,...}
         self.lock = threading.Lock()
         # /prebuilt/list 的扫描缓存：全盘 os.walk + 逐文件 getsize/sniff_format 很慢
@@ -981,19 +1084,26 @@ class PrebuiltManager:
                 pass
 
     def _save_index(self, key, rel):
-        idx = self._load_index()
-        if idx.get(key) == rel:
-            return
-        idx[key] = rel
-        self._write_json(self._index_path(), idx)
+        with self._index_lock:
+            idx = self._load_index()
+            if idx.get(key) == rel:
+                return
+            idx[key] = rel
+            self._write_json(self._index_path(), idx)
+
+    def _manifest_dirs(self):
+        """语音清单位于音色目录或旧版哈希目录，下面只有章节和音频。"""
+        for folder, dirs, files in os.walk(os.path.abspath(self.root)):
+            if "manifest.json" in files:
+                dirs.clear()
+                yield folder
+            else:
+                dirs.sort()
 
     def _scan_book_dir(self, book_id, voice):
         """兼容旧目录与手工移动：在 root 下找 manifest.json 匹配的目录。"""
         key = self.status_key(book_id, voice)
-        for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames.sort()
-            if "manifest.json" not in filenames:
-                continue
+        for dirpath in self._manifest_dirs():
             path = os.path.join(dirpath, "manifest.json")
             try:
                 with open(path, "r", encoding="utf-8") as f:
@@ -1116,9 +1226,7 @@ class PrebuiltManager:
                 return cached
         bid = str(book_id or "")
         book_dirs = []
-        for dirpath, _dirs, files in os.walk(self.root):
-            if "manifest.json" not in files:
-                continue
+        for dirpath in self._manifest_dirs():
             try:
                 with open(os.path.join(dirpath, "manifest.json"), "r", encoding="utf-8") as f:
                     m = json.load(f)
@@ -1205,9 +1313,7 @@ class PrebuiltManager:
         root_abs = os.path.abspath(self.root)
         deleted = 0
         voices_touched = 0
-        for folder, _dirs, files in os.walk(root_abs):
-            if "manifest.json" not in files:
-                continue
+        for folder in self._manifest_dirs():
             mf = os.path.join(folder, "manifest.json")
             try:
                 with open(mf, "r", encoding="utf-8") as f:
@@ -1289,9 +1395,7 @@ class PrebuiltManager:
         result = []
         try:
             # 新布局是 书名/音色/章节/第N句.mp3，manifest 可能嵌套两层，递归找。
-            for folder, _dirs, files in os.walk(self.root):
-                if "manifest.json" not in files:
-                    continue
+            for folder in self._manifest_dirs():
                 path = os.path.join(folder, "manifest.json")
                 try:
                     with open(path, "r", encoding="utf-8") as f:
@@ -1352,9 +1456,7 @@ class PrebuiltManager:
         # 若把过滤后的结果直接缓存，下一本书记就会命中上一本的残缺缓存而查不到。
         result = []
         try:
-            for folder, _dirs, files in os.walk(self.root):
-                if "manifest.json" not in files:
-                    continue
+            for folder in self._manifest_dirs():
                 path = os.path.join(folder, "manifest.json")
                 try:
                     with open(path, "r", encoding="utf-8") as f:
@@ -1388,6 +1490,113 @@ class PrebuiltManager:
             self._summary_cache = (sig, now, list(result))
         return [b for b in result if not want or str(b.get("bookId") or "") == want]
 
+    def delete_progress(self, book_id):
+        with self._progress_lock:
+            return self._delete_progress.get(book_id, {"stage": "idle"})
+
+    def _report_delete(self, book_id, stage, done=0, total=0):
+        with self._progress_lock:
+            if stage == "idle":
+                self._delete_progress.pop(book_id, None)
+            else:
+                self._delete_progress[book_id] = {"stage": stage, "done": done, "total": total}
+
+    def _stop_and_delete(self, book_id, voice, remove):
+        # cancelled 只表示已经收到取消信号。必须等线程池及最后一次清单写入结束。
+        with self.lock:
+            if book_id in self._deleting:
+                raise ValueError("本书离线语音正在删除中")
+            self._deleting.add(book_id)
+            self._report_delete(book_id, "stopping")
+            self._delete_epoch[book_id] = self._delete_epoch.get(book_id, 0) + 1
+            workers = [t for bid, v, t in self._workers_by_key.values()
+                       if bid == book_id and (not voice or voice == v)]
+            for job in self.jobs.values():
+                if (job.get("bookId") == book_id and (not voice or job.get("voice") == voice)
+                        and job.get("state") in ("running", "queued", "cancelling")):
+                    job["state"] = "cancelling"
+        try:
+            for worker in workers:
+                worker.join()
+            with self.lock:
+                for key, job in list(self.jobs.items()):
+                    if job.get("bookId") == book_id and (not voice or job.get("voice") == voice):
+                        del self.jobs[key]
+            self._report_delete(book_id, "scanning")
+            result = remove()
+            # 即使请求在首次轮询前结束，客户端仍能显示实际删除条数。
+            result["audioDeleted"] = self.delete_progress(book_id).get("done", 0)
+            return result
+        finally:
+            with self.lock:
+                self._report_delete(book_id, "idle")
+                self._deleting.discard(book_id)
+                self._book_hash_index = self._list_cache = self._summary_cache = None
+
+    def delete_chapter(self, book_id, chapter, texts, shared):
+        indices = chapter if isinstance(chapter, list) else [chapter]
+        if not book_id or not indices or any(type(i) is not int or i < 0 for i in indices):
+            raise ValueError("请选择有效章节")
+        selected = {str(i) for i in indices}
+        if not all(isinstance(a, list) and all(isinstance(t, str) for t in a)
+                   for a in (texts, shared)):
+            raise ValueError("章节信息不完整")
+        return self._stop_and_delete(book_id, "", lambda: self._delete_selected(
+            book_id, selected, set(texts), set(shared)))
+
+    def _delete_selected(self, book_id, selected, wanted, protected):
+        root = os.path.realpath(self.root)
+        plans = []
+        deleted = 0
+        with self.lock:
+            for folder in self._manifest_dirs():
+                path = os.path.join(folder, "manifest.json")
+                if os.path.commonpath([root, os.path.realpath(path)]) != root or os.path.islink(path):
+                    continue
+                with open(path, encoding="utf-8-sig") as f:
+                    m = json.load(f)
+                if m.get("bookId") != book_id:
+                    continue
+                entries = m.get("entries", {})
+                remove = set()
+                for h, e in entries.items():
+                    text = (e.get("text") or "").strip()
+                    ch = e.get("chapter")
+                    if text not in protected and (str(ch) in selected or
+                                                 (ch is None and text in wanted)):
+                        remove.add(h)
+                if not remove:
+                    continue
+                paths, keep = set(), set()
+                for h, e in entries.items():
+                    if not re.fullmatch(r"[a-fA-F0-9]{32}", h):
+                        continue
+                    audio = self._entry_file_path(folder, e, h)
+                    if audio:
+                        real = os.path.realpath(audio)
+                        if (os.path.commonpath([os.path.realpath(folder), real]) == os.path.realpath(folder)
+                                and real.lower().endswith((".mp3", ".wav", ".ogg", ".bin"))
+                                and h in os.path.basename(real)):
+                            (paths if h in remove else keep).add(real)
+                for h in remove:
+                    del entries[h]
+                m["chapters"] = [c for c in m.get("chapters", []) if str(c.get("index")) not in selected]
+                m["done"] = len(entries)
+                m["total"] = max(len(entries), sum(c.get("total", 0) for c in m["chapters"]))
+                plans.append((path, m, paths - keep, len(remove)))
+            total = sum(len(files) for _, _, files, _ in plans)
+            done = 0
+            self._report_delete(book_id, "deleting", done, total)
+            for path, m, files, count in plans:
+                if not self._save_manifest(path, m):
+                    raise OSError("无法更新语音清单，已停止删除")
+                deleted += count
+                for audio in files:
+                    os.remove(audio)
+                    done += 1
+                    self._report_delete(book_id, "deleting", done, total)
+        return {"ok": True, "deleted": deleted}
+
     def delete_book(self, book_id, voice=""):
         """删除某本书在电脑上的全部预合成目录、清单和索引。
 
@@ -1399,22 +1608,32 @@ class PrebuiltManager:
         voice = str(voice or "")
         if not book_id:
             return {"ok": False, "error": "缺少 bookId"}
+        return self._stop_and_delete(book_id, voice, lambda: self._delete_files(book_id, voice))
+
+    def _delete_files(self, book_id, voice):
         root_abs = os.path.abspath(self.root)
+
+        root_real = os.path.realpath(root_abs)
 
         def under_root(path):
             p = os.path.abspath(path)
             try:
-                same = os.path.commonpath([root_abs, p]) == root_abs
-            except ValueError:
-                same = False
-            return same and p != root_abs
+                if p == root_abs or os.path.commonpath([root_abs, p]) != root_abs:
+                    return False
+                expected = os.path.join(root_real, os.path.relpath(p, root_abs))
+                return os.path.normcase(os.path.realpath(p)) == os.path.normcase(expected)
+            except (ValueError, OSError):
+                return False
 
         targets = []
         seen = set()
         keys = set()
-        for folder, _dirs, files in os.walk(root_abs):
-            if "manifest.json" not in files:
-                continue
+        # 同一本书的音频会散落在多个音色目录，其中一部分目录可能没有 manifest.json
+        # （index 指向的旧目录 / 中途写失败只落了音频的目录）。先记下本书在 manifest
+        # 里出现的全部音色，删整本时按这些音色的 index key 兜底，确保一句话的多个
+        # 音频副本都被清掉——只靠 manifest 扫描会漏掉无清单的目录。
+        book_voices = set()
+        for folder in self._manifest_dirs():
             manifest_path = os.path.join(folder, "manifest.json")
             try:
                 with open(manifest_path, "r", encoding="utf-8") as f:
@@ -1426,6 +1645,7 @@ class PrebuiltManager:
             mv = str(m.get("voice") or "")
             if voice and mv != voice:
                 continue
+            book_voices.add(mv)
             norm = os.path.normcase(os.path.normpath(folder))
             if norm in seen:
                 continue
@@ -1433,42 +1653,63 @@ class PrebuiltManager:
             targets.append((folder, mv))
             keys.add(self.status_key(book_id, mv))
 
-        # 清单损坏或不存在时，按 index 里的精确音色兜底一次。
+        # 清单损坏或不存在、或音频目录没有 manifest 时，按 index 兜底：
+        # 指定音色只兜底该音色；删整本则兜底本书 manifest 里出现的全部音色。
+        # 只兜底 book_voices 而非 index 全部 key，避免误删其它书的音频目录。
         if voice:
-            key = self.status_key(book_id, voice)
-            idx = self._load_index()
+            idx_keys = [self.status_key(book_id, voice)]
+        else:
+            idx_keys = [self.status_key(book_id, v) for v in book_voices]
+        idx = self._load_index()
+        for key in idx_keys:
             rel = idx.get(key)
             if rel and not os.path.isabs(rel):
                 candidate = os.path.normpath(os.path.join(root_abs, rel))
                 norm = os.path.normcase(candidate)
                 if under_root(candidate) and os.path.isdir(candidate) and norm not in seen:
                     seen.add(norm)
-                    targets.append((candidate, voice))
+                    targets.append((candidate, str(voice or "")))
                     keys.add(key)
-
-        with self.lock:
-            for key in keys:
-                job = self.jobs.get(key)
-                if job and job.get("state") in ("running", "cancelling"):
-                    job["state"] = "cancelled"
-                    job["finishedAt"] = time.time()
-                    job["lastSeen"] = 0
 
         deleted = 0
         total_bytes = 0
         voices = []
         errors = []
         removed_dirs = []
+        plans = []
+        scanned = 0
         for folder, mv in targets:
-            if not under_root(folder):
+            if not under_root(folder) or os.path.islink(folder):
                 continue
-            try:
-                for dirpath, _dirs, files in os.walk(folder):
-                    for name in files:
+            audio = []
+            pending = [folder]
+            while pending:
+                with os.scandir(pending.pop()) as entries:
+                    for entry in entries:
+                        if entry.is_dir(follow_symlinks=False):
+                            if under_root(entry.path):
+                                pending.append(entry.path)
+                            continue
                         try:
-                            total_bytes += os.path.getsize(os.path.join(dirpath, name))
+                            # Windows 目录枚举已带大小，不再为每句重新打开文件查询。
+                            total_bytes += entry.stat(follow_symlinks=False).st_size
                         except OSError:
                             pass
+                        if entry.name.lower().endswith((".mp3", ".wav", ".ogg", ".bin", ".m4a", ".flac", ".opus")):
+                            audio.append(entry.path)
+                            scanned += 1
+                            if scanned % 128 == 0:
+                                self._report_delete(book_id, "scanning", total=scanned)
+            plans.append((folder, mv, audio))
+        total = sum(len(files) for _, _, files in plans)
+        done = 0
+        self._report_delete(book_id, "deleting", done, total)
+        for folder, mv, audio in plans:
+            try:
+                for path in audio:
+                    os.remove(path)
+                    done += 1
+                    self._report_delete(book_id, "deleting", done, total)
                 shutil.rmtree(folder)
                 deleted += 1
                 removed_dirs.append(folder)
@@ -1478,20 +1719,28 @@ class PrebuiltManager:
                 errors.append(str(e))
 
         # 清掉索引；顺便丢弃指向已删目录的残留项。
-        idx = self._load_index()
-        changed = False
-        for key in keys:
-            if key in idx:
-                idx.pop(key, None)
-                changed = True
-        for key, rel in list(idx.items()):
-            if rel and not os.path.isabs(rel):
-                candidate = os.path.normpath(os.path.join(root_abs, rel))
-                if not os.path.isdir(candidate):
+        with self._index_lock:
+            idx = self._load_index()
+            changed = False
+            for key in keys:
+                if key in idx:
                     idx.pop(key, None)
                     changed = True
-        if changed:
-            self._write_json(self._index_path(), idx)
+            for key, rel in list(idx.items()):
+                if rel and not os.path.isabs(rel):
+                    candidate = os.path.normpath(os.path.join(root_abs, rel))
+                    if not os.path.isdir(candidate):
+                        idx.pop(key, None)
+                        changed = True
+            if changed:
+                self._write_json(self._index_path(), idx)
+
+        # 删完必须失效所有派生缓存，否则刚删的音频路径还留在哈希索引里，
+        # 朗读会继续命中已不存在的 MP3；列表/状态缓存也会短暂显示「已合成」。
+        with self.lock:
+            self._book_hash_index = None
+            self._list_cache = None
+            self._summary_cache = None
 
         # 书名目录空了就一并删掉，避免留一堆空壳目录。
         for parent in sorted({os.path.dirname(d) for d in removed_dirs}, key=lambda p: p.count(os.sep), reverse=True):
@@ -1516,7 +1765,7 @@ class PrebuiltManager:
                 # 只输出前端要用的字段：queue 是可追加的 deque、集合也不能 JSON 序列化，
                 # 直接 dict(job) 会让 HTTP 响应用 json.dumps 失败，进度就一直刷不出来。
                 result = {k: v for k, v in job.items()
-                          if k not in ("queue", "enqueuedHashes", "allHashes", "extraChapters")}
+                          if k not in ("queue", "enqueuedHashes", "allHashes", "extraChapters", "activeItems")}
                 # 取消/失败时也告诉前端磁盘上真实存了多少句，
                 # 避免只报本次任务的 done/total 让人误以为已合成的音频全丢了。
                 try:
@@ -1543,10 +1792,12 @@ class PrebuiltManager:
             split_total = int(manifest.get("splitTotal") or 0)
             split_hashes = manifest.get("splitHashes") or []
             if split_total or split_hashes:
+                d, _ = self.book_dir(book_id, voice)
                 entries = manifest.get("entries") or {}
                 covered = 0
                 for h in split_hashes:
-                    fp = self._entry_file_path(self.book_dir(book_id, voice)[0], entries.get(h) or {}, h)
+                    e = entries.get(h)
+                    fp = self._entry_file_path(d, e, h) if e else None
                     if not fp:
                         fp = self.find_audio_by_hash(h, book_id)  # 同书其它音色已有也算
                     if fp:
@@ -1582,6 +1833,10 @@ class PrebuiltManager:
 
     def start(self, payload):
         book_id = str(payload.get("bookId", ""))
+        with self.lock:
+            if book_id in self._deleting:
+                raise ValueError("本书离线语音正在删除中")
+            epoch = self._delete_epoch.get(book_id, 0)
         book_name = str(payload.get("bookName", "") or book_id)
         voice = str(payload.get("voice", "") or GPT_MANBO_ID)
         rate = int(payload.get("rate", 100) or 100)
@@ -1634,12 +1889,11 @@ class PrebuiltManager:
             raise ValueError("没有可预合成的句子")
         # 已真实合成的句数（决定进度条起点和「复用 X 句」提示）：
         # - 补做模式：按「任意音色」统计，换音色时跨音色复用，朗读本来就跨音色命中；
-        # - 覆盖模式(force=true)：只按「当前音色自己」统计——覆盖到中途断了再点，
-        #   只补自己还没有的句子，已用自己的音色合成过的直接跳过，不因语速变化重做。
+        # 覆盖重做强制重新推理，不复用同音色音频。
         reused = 0
         try:
             if force:
-                done_hashes = self.own_audio_hashes(book_id, voice, book_name)
+                done_hashes = set()
             else:
                 merged = self.merged_manifest(book_id, voice)
                 done_hashes = set((merged.get("entries") or {}).keys())
@@ -1652,6 +1906,15 @@ class PrebuiltManager:
         pending = max(0, len(texts) - reused)
         key = self.status_key(book_id, voice)
         with self.lock:
+            if book_id in self._deleting or epoch != self._delete_epoch.get(book_id, 0):
+                raise ValueError("已取消提交，本书正在删除或已删除离线语音")
+            active = self.jobs.get(key)
+            previous = self._workers_by_key.get(key)
+            if previous and previous[2].is_alive() and (not active or active.get("state") != "running"):
+                raise ValueError("上一批合成正在收尾，请稍后再试")
+            if active and active.get("state") in ("running", "cancelling") and (
+                    active["state"] == "cancelling" or bool(active.get("force")) != force):
+                raise ValueError("请先结束当前任务，再切换补做或覆盖模式")
             # 选一个音色就只合成一个：启动本书新音色任务前，先把这本书其它音色的
             # 在跑任务取消掉。用户实测「只点了新音色，结果新旧两个音色一起合成」，
             # 根因就是旧音色任务没被挤掉、一直在后台跑。切音色=明确只要这一种声音，
@@ -1672,14 +1935,48 @@ class PrebuiltManager:
                 # 这样用户可以边合成边补选章节，不必等当前任务跑完再点一次。
                 q = cur.get("queue")
                 if q is None:
-                    return {"started": False, "reason": "already running", "state": "running",
+                    # 任务刚启动、_run 还没建好 queue。把这次提交的句子暂存，
+                    # 等 queue 就绪后并入，绝不能像以前那样直接丢弃（用户点第二次加章节没反应）。
+                    enq0 = cur.setdefault("enqueuedHashes", set())
+                    done0 = set()
+                    try:
+                        if force:
+                            done0 = set()
+                        else:
+                            merged0 = self.merged_manifest(book_id, voice)
+                            done0 = set((merged0.get("entries") or {}).keys())
+                    except Exception:
+                        done0 = set()
+                    stash = cur.setdefault("pendingAdd", [])
+                    added0 = 0
+                    for i0, text0 in enumerate(texts):
+                        hs0 = self.text_hashes(text0)
+                        if any(x in enq0 for x in hs0) or any(x in done0 for x in hs0):
+                            continue
+                        h0 = self.text_hash(text0)
+                        enq0.add(h0)
+                        ch0, cht0 = chapter_of[i0] if i0 < len(chapter_of) else (None, "")
+                        cname0 = self.safe_name(
+                            cht0 or (("第%02d章" % (ch0 + 1)) if ch0 is not None else ""), "未分章节"
+                        )
+                        rel0 = os.path.join(cname0, "第%04d句_%s.mp3" % (i0 + 1, h0)).replace("\\", "/")
+                        stash.append((i0, text0, h0, ch0, cht0, rel0))
+                        added0 += 1
+                    if added0:
+                        cur["total"] = cur.get("total", 0) + added0
+                        cur["pending"] = cur.get("pending", 0) + added0
+                        cur.setdefault("allHashes", []).extend([self.text_hash(t) for t in texts])
+                        cur["priority"] = bool(cur.get("priority")) or priority
+                        if chapters:
+                            cur.setdefault("extraChapters", []).extend(chapters)
+                    return {"started": False, "reason": "appended" if added0 else "already running",
+                            "appended": added0, "priority": bool(priority and added0), "state": "running",
                             "total": cur.get("total", 0), "done": cur.get("done", 0)}
                 enq = cur.setdefault("enqueuedHashes", set())
                 done_hashes = set()
                 try:
                     if force:
-                        # 覆盖模式：只看当前音色自己已有的音频，跳过、不重复覆盖
-                        done_hashes = self.own_audio_hashes(book_id, voice, book_name)
+                        done_hashes = set()
                     else:
                         merged = self.merged_manifest(book_id, voice)
                         done_hashes = set((merged.get("entries") or {}).keys())
@@ -1722,18 +2019,38 @@ class PrebuiltManager:
                 "state": "running", "bookId": book_id, "bookName": book_name,
                 "voice": voice, "total": len(texts), "done": 0, "errors": 0,
                 "reused": reused, "pending": pending,
-                "workers": workers, "persist": persist,
+                "workers": workers, "persist": persist, "force": force,
                 "startedAt": time.time(), "lastSeen": time.time(), "finishedAt": 0,
                 "lastError": "", "currentText": "", "currentHash": ""
             }
-        t = threading.Thread(target=self._run,
-                             args=(key, book_id, book_name, voice, rate, texts, workers, chapters, chapter_of, force),
-                             daemon=True)
-        t.start()
+            t = threading.Thread(target=self._run,
+                                 args=(key, book_id, book_name, voice, rate, texts, workers, chapters, chapter_of, force),
+                                 daemon=True)
+            t.start()
+            self._workers_by_key[key] = (book_id, voice, t)
         return {"started": True, "state": "running", "total": len(texts), "done": 0,
                 "reused": reused, "pending": pending, "workers": workers}
 
     def _run(self, key, book_id, book_name, voice, rate, texts, workers=2, chapters=None, chapter_of=None, force=False):
+        try:
+            self._run_inner(key, book_id, book_name, voice, rate, texts, workers, chapters, chapter_of, force)
+        except Exception as e:
+            log("预合成任务异常终止 %s/%s: %s\n%s" % (book_name, voice, e, traceback.format_exc()), "ERR")
+            with self.lock:
+                job = self.jobs.get(key)
+                if job and job.get("state") in ("running", "cancelling"):
+                    job["state"] = "failed"
+                    job["finishedAt"] = time.time()
+                    job["lastError"] = str(e)[:200]
+                    job["currentText"] = ""
+                    job["currentIndex"] = -1
+        finally:
+            with self.lock:
+                current = self._workers_by_key.get(key)
+                if current and current[2] is threading.current_thread():
+                    del self._workers_by_key[key]
+
+    def _run_inner(self, key, book_id, book_name, voice, rate, texts, workers=2, chapters=None, chapter_of=None, force=False):
         chapters = chapters or []
         chapter_of = chapter_of or []
         d, dirkey = self.book_dir(book_id, voice, book_name)
@@ -1800,9 +2117,6 @@ class PrebuiltManager:
         manifest["splitTotal"] = submitted_hashes
         manifest["total"] = max(len(entries), submitted_hashes)
         # 过滤掉已存在音频的重复句，支持断点续合成。
-        # ★ 覆盖模式(force=true)同样跳过「当前音色自己」已有真实音频的句子：
-        #   覆盖到中途断了再点，只补自己还没有的句子，已经用自己的音色合成过的直接
-        #   跳过——只看「是不是自己」，不管语速/声调变没变，都不重复覆盖。
         # 补做模式（非 force）额外跨音色复用：任意音色已有真实音频的句子也跳过，
         # 朗读端本来就按 hash 跨音色命中，因此跳过是安全的。
         todo = []
@@ -1813,20 +2127,38 @@ class PrebuiltManager:
         def audio_exists_for(hs):
             """只查当前音色目录里是否已有真实音频（覆盖/补做都据此跳过）。"""
             for hh in hs:
-                old = self._entry_file_path(d, entries.get(hh) or {}, hh)
-                if hh in entries and old and os.path.getsize(old) > 1000:
-                    return hh
+                entry = entries.get(hh)
+                if not entry:
+                    continue
+                old = self._entry_file_path(d, entry, hh)
+                if old:
+                    try:
+                        if os.path.getsize(old) > 1000:
+                            return hh
+                    except OSError:
+                        pass
             return None
         for i, text in enumerate(texts):
+            if (i & 255) == 0:
+                with self.lock:
+                    cur_job = self.jobs.get(key)
+                    if not cur_job or cur_job.get("state") in ("cancelling", "cancelled"):
+                        if cur_job:
+                            cur_job["state"] = "cancelled"
+                            cur_job["finishedAt"] = time.time()
+                            cur_job["currentText"] = ""
+                            cur_job["currentIndex"] = -1
+                        log("预合成在准备阶段已取消 %s/%s" % (book_name, voice), "INFO")
+                        return
             h = self.text_hash(text)
             ch, cht = chapter_of[i] if i < len(chapter_of) else (None, "")
             chapter_name = self.safe_name(
                 cht or (("第%02d章" % (ch + 1)) if ch is not None else ""), "未分章节"
             )
             rel = os.path.join(chapter_name, "第%04d句_%s.mp3" % (i + 1, h)).replace("\\", "/")
-            hit = audio_exists_for(self.text_hashes(text))
+            hit = None if force else audio_exists_for(self.text_hashes(text))
             if hit:
-                # 当前音色自己已有真实音频：补做/覆盖都跳过。
+                # 补做时复用当前音色已有的真实音频。
                 # 旧清单可能没有章节字段，命中缓存时顺便补上；旧文件不强行搬家，
                 # 继续用清单里的 file 读取，下次全量重合成才会换成新目录名。
                 e = entries.get(hit) or {}
@@ -1845,7 +2177,7 @@ class PrebuiltManager:
                 continue
             todo.append((i, text, h, ch, cht, rel))
 
-        def update(state=None, done_delta=0, err_delta=0, last_error=None, current=None, index=None):
+        def update(state=None, done_delta=0, err_delta=0, last_error=None, current=None, index=None, chapter=None):
             with self.lock:
                 job = self.jobs.get(key)
                 if not job:
@@ -1858,6 +2190,7 @@ class PrebuiltManager:
                     job["lastError"] = last_error
                 if current is not None:
                     job["currentText"] = current
+                    job["currentChapter"] = chapter
                 if index is not None:
                     job["currentIndex"] = index
 
@@ -1874,9 +2207,7 @@ class PrebuiltManager:
         other_dirs = []
         def scan_other_dirs():
             found = []
-            for folder, _dirs, files in os.walk(os.path.abspath(self.root)):
-                if "manifest.json" not in files:
-                    continue
+            for folder in self._manifest_dirs():
                 mf = os.path.join(folder, "manifest.json")
                 try:
                     with open(mf, "r", encoding="utf-8") as f:
@@ -1947,11 +2278,6 @@ class PrebuiltManager:
                 if job:
                     job["otherCleaned"] = 0
             other_dirs = scan_other_dirs()
-            # 复用句（当前音色已落地、不会重新合成）立刻清旧副本
-            for i, text in enumerate(texts):
-                hit = audio_exists_for(self.text_hashes(text))
-                if hit:
-                    clean_other_for(text)
         # 页面关闭/取消后必须停下：前端每 3 秒轮询一次并刷新 lastSeen，
         # 若长时间没有任何页面在查询（关了浏览器/切走），看门狗自动取消。
         # 手机远程下达的任务带 persist，不受看门狗约束，只在显式取消时停。
@@ -1984,7 +2310,7 @@ class PrebuiltManager:
             last_err = None
             for attempt in range(2):
                 try:
-                    _wav_name, data, duration, _mime = self.app.synth(text, voice, rate)
+                    _wav_name, data, duration, _mime = self.app.synth(text, voice, rate, fresh=force)
                     last_err = None
                     break
                 except Exception as e:
@@ -2006,8 +2332,10 @@ class PrebuiltManager:
                 # 不再一律 .bin（WebView 认不出 octet-stream 的 Blob，会静默不播）。
                 fmt = self.sniff_format(data)
                 mp3 = os.path.splitext(mp3)[0] + "." + fmt
-                with open(mp3, "wb") as f:
+                tmp = mp3 + ".tmp." + str(threading.get_ident())
+                with open(tmp, "wb") as f:
                     f.write(data)
+                os.replace(tmp, mp3)
             else:
                 fmt = "mp3"
             with self.lock:
@@ -2027,7 +2355,7 @@ class PrebuiltManager:
                 # 索引建好后本轮新合成的句要即时补进去，后续查重/取音才认得。
                 if self._book_hash_index is not None and book_id in self._book_hash_index:
                     for hh in self.text_hashes(text):
-                        self._book_hash_index[book_id].setdefault(hh, mp3)
+                        self._book_hash_index[book_id][hh] = mp3
             # 新句已落盘：立刻清掉它在其它音色的旧副本（覆盖重做边合成边清）。
             # 必须在 self.lock 外调用（内部还会拿锁），避免重入死锁。
             # text_hash 是刚写进 entries 的 key，用它当落地凭据，不等 save_manifest。
@@ -2044,10 +2372,33 @@ class PrebuiltManager:
         with self.lock:
             job = self.jobs.get(key)
             if job:
+                # 任务刚启动时就点第二次补做：那时 queue 还没建好，句子暂存在 pendingAdd，
+                # 现在 queue 就绪，把它们并入（优先放在队首，跟运行中追加的行为一致）。
+                stash_items = job.pop("pendingAdd", None)
+                if stash_items:
+                    queue.extendleft(reversed(stash_items))
                 job["queue"] = queue
                 job["enqueuedHashes"] = set(item[2] for item in todo)
+                if stash_items:
+                    job["enqueuedHashes"].update(item[2] for item in stash_items)
                 job["allHashes"] = [self.text_hash(t) for t in texts]
                 job["extraChapters"] = []
+                job["activeItems"] = {}
+
+        def mark_active(item, add=True):
+            with self.lock:
+                job = self.jobs.get(key)
+                if not job:
+                    return
+                act = job.setdefault("activeItems", {})
+                if add:
+                    act[item[2]] = {
+                        "text": str(item[1] or "")[:160],
+                        "chapter": item[3],
+                        "chapterTitle": str(item[4] or "")
+                    }
+                else:
+                    act.pop(item[2], None)
 
         def next_item():
             with self.lock:
@@ -2064,12 +2415,14 @@ class PrebuiltManager:
                 item = next_item()
                 if item is None:
                     break
-                update(current=item[1], index=item[0])
+                update(current=item[1], index=item[0], chapter=item[3])
+                mark_active(item, True)
                 pending[pool.submit(process_one, *item)] = item
             while pending and not stopped_reason:
                 done_set, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for fut in done_set:
                     item = pending.pop(fut)
+                    mark_active(item, False)
                     try:
                         ok, reason = fut.result()
                         if ok:
@@ -2092,7 +2445,8 @@ class PrebuiltManager:
                         break
                     nxt = next_item()
                     if nxt is not None:
-                        update(current=nxt[1], index=nxt[0])
+                        update(current=nxt[1], index=nxt[0], chapter=nxt[3])
+                        mark_active(nxt, True)
                         pending[pool.submit(process_one, *nxt)] = nxt
 
         # 主批次跑完后自动补做一次：并发时模型偶发空音频/显存竞争，改成串行且
@@ -2143,29 +2497,7 @@ class PrebuiltManager:
         manifest["finishedAt"] = time.time()
         # save_manifest 内部会把 job.extraChapters 合并进章节汇总（按 index 取 max，重复提交不叠加）。
         save_manifest()
-        if force:
-            # 覆盖 = 一句只留当前音色一份：本次提交且当前音色已真实落地的句子，
-            # 把它在其它音色目录里的副本删掉。以「当前音色实际上已有音频」为准，
-            # 失败/取消没落地的句子不动，避免删了旧的却没新的可播。
-            try:
-                own_now = self.own_audio_hashes(book_id, voice, book_name)
-                clean = set()
-                for t in texts:
-                    for hh in self.text_hashes(t):
-                        if hh in own_now:
-                            clean.add(hh)
-                for hh in (all_hashes or []):
-                    if hh in own_now:
-                        clean.add(hh)
-                if clean:
-                    with self._other_clean_lock:
-                        nfile, nvoice = self.remove_other_voice_copies(book_id, voice, clean)
-                    with self.lock:
-                        self._summary_cache = None
-                    log("覆盖清理：%d 句删掉其它音色副本（%d 文件/%d 音色）" %
-                        (len(clean), nfile, nvoice), "INFO")
-            except Exception:
-                log("覆盖清理其它音色副本失败: " + traceback.format_exc(), "WARN")
+        # 仅在 process_one 成功后清理对应旧音色，失败或取消的句子保留原音频。
         with self.lock:
             job = self.jobs.get(key)
             if job:
@@ -2177,6 +2509,7 @@ class PrebuiltManager:
                 job["finishedAt"] = time.time()
                 job["currentText"] = ""
                 job["currentIndex"] = -1
+                job["activeItems"] = {}
         if stopped_reason:
             log("预合成已停止(%s) %s/%s 共 %d 句，已完成 %d 句保留" %
                 (stopped_reason, book_name, voice, len(all_hashes), len(todo)), "INFO")
@@ -2253,6 +2586,12 @@ class PrebuiltManager:
                     pass
 
     def save_realtime_audio(self, book_id, book_name, voice, text, data, fmt, duration):
+        with self.lock:
+            if book_id in self._deleting:
+                return {"saved": False, "hash": ""}
+            return self._save_realtime_audio(book_id, book_name, voice, text, data, fmt, duration)
+
+    def _save_realtime_audio(self, book_id, book_name, voice, text, data, fmt, duration):
         """实时合成的句子也落进预合成清单，下次同句直接命中本地音频。"""
         try:
             h = self.text_hash(text)
@@ -2313,10 +2652,12 @@ class PrebuiltManager:
         由 /prebuilt/manifest-all 在返回前调用，不能放进 merged_manifest——
         后者会在 start() 持有 self.lock 时被调用，内部再拿锁会死锁。
         """
+        with self.lock:
+            if book_id in self._deleting:
+                return False
+            epoch = self._delete_epoch.get(book_id, 0)
         changed_any = False
-        for folder, _dirs, files in os.walk(self.root):
-            if "manifest.json" not in files:
-                continue
+        for folder in self._manifest_dirs():
             mpath = os.path.join(folder, "manifest.json")
             try:
                 with open(mpath, "r", encoding="utf-8") as f:
@@ -2344,6 +2685,8 @@ class PrebuiltManager:
                     changed = True
             if changed:
                 with self.lock:
+                    if book_id in self._deleting or epoch != self._delete_epoch.get(book_id, 0):
+                        return changed_any
                     self._save_manifest(mpath, m)
                 changed_any = True
         return changed_any
@@ -2363,9 +2706,7 @@ class PrebuiltManager:
                   "entries": {}, "chapters": [], "total": 0}
         ranks = {}
         chapter_map = {}
-        for folder, _dirs, files in os.walk(self.root):
-            if "manifest.json" not in files:
-                continue
+        for folder in self._manifest_dirs():
             try:
                 with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as f:
                     m = json.load(f)
@@ -2672,6 +3013,18 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with self.app.prebuilt.lock:
                     for job in self.app.prebuilt.jobs.values():
+                        q_obj = job.get("queue")
+                        q_len = len(q_obj) if q_obj is not None else 0
+                        q_preview = []
+                        if q_obj is not None and job.get("state") in ("running", "cancelling"):
+                            for it in list(q_obj)[:8]:
+                                q_preview.append({
+                                    "text": str(it[1] or "")[:160],
+                                    "chapter": it[3],
+                                    "chapterTitle": str(it[4] or ""),
+                                })
+                        act_map = job.get("activeItems") or {}
+                        act_list = list(act_map.values()) if isinstance(act_map, dict) else []
                         jobs.append({
                             "bookId": job.get("bookId", ""),
                             "bookName": job.get("bookName", ""),
@@ -2680,9 +3033,19 @@ class Handler(BaseHTTPRequestHandler):
                                                if vid == job.get("voice", "") and len(cfg) > 1),
                                               job.get("voice", "")),
                             "state": job.get("state", ""),
+                            "currentText": job.get("currentText", ""),
+                            "currentChapter": job.get("currentChapter"),
                             "total": job.get("total", 0),
                             "done": job.get("done", 0),
+                            "reused": job.get("reused", 0),
+                            "workers": job.get("workers", 1),
                             "errors": job.get("errors", 0),
+                            "lastError": job.get("lastError", ""),
+                            "startedAt": job.get("startedAt", 0),
+                            "finishedAt": job.get("finishedAt", 0),
+                            "activeItems": act_list,
+                            "queuePreview": q_preview,
+                            "queueLen": q_len,
                             # 该任务音色专属端口正在加载 → 报音色名；通用底座加载 → 报引擎
                             "loadingVoice": loading_by_id.get(job.get("voice", ""), ''),
                             "engineLoading": bool(loading_now['any']),
@@ -2711,7 +3074,8 @@ class Handler(BaseHTTPRequestHandler):
             # 这里只读状态，绝不触发加载：打开阅读器不应该把模型拉进显存。
             self._json({
                 "ok": True,
-                "engine": "gpt-sovits",
+                "engine": "sherpa-onnx" if self.app.aishell_dir() else "gpt-sovits",
+                "voiceAvailable": bool(self.app.aishell_dir() or _find_gpt_package()),
                 **_gpt_health_state()
             })
             return
@@ -2754,6 +3118,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/prebuilt/list":
             self._json({"ok": True, "books": self.app.prebuilt.list_books()})
+            return
+        if path == "/prebuilt/delete-progress":
+            book_id = (parse_qs(urlparse(self.path).query).get("bookId") or [""])[0]
+            self._json(self.app.prebuilt.delete_progress(book_id))
             return
         if path == "/prebuilt/status":
             qs = parse_qs(urlparse(self.path).query)
@@ -2942,6 +3310,15 @@ class Handler(BaseHTTPRequestHandler):
                 log("预合成启动失败: " + traceback.format_exc(), "ERR")
                 self._json({"error": str(e)}, 400)
             return
+        if path == "/prebuilt/delete-chapter":
+            try:
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                result = self.app.prebuilt.delete_chapter(data.get("bookId"), data.get("chapter"),
+                                                          data.get("texts"), data.get("shared"))
+                self._json(result)
+            except Exception as exc:
+                self._json({"error": str(exc)}, 400)
+            return
         if path == "/prebuilt/delete":
             try:
                 payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
@@ -2952,8 +3329,21 @@ class Handler(BaseHTTPRequestHandler):
             if not book_id:
                 self._json({"error": "缺少 bookId"}, 400)
                 return
-            result = self.app.prebuilt.delete_book(book_id, voice)
+            try:
+                result = self.app.prebuilt.delete_book(book_id, voice)
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 409)
+                return
             self._json({"ok": True, **result})
+            return
+        if path == "/prebuilt/jobs/clear":
+            removed = 0
+            with self.app.prebuilt.lock:
+                for k in list(self.app.prebuilt.jobs.keys()):
+                    if self.app.prebuilt.jobs[k].get("state") not in ("running", "cancelling"):
+                        del self.app.prebuilt.jobs[k]
+                        removed += 1
+            self._json({"ok": True, "removed": removed})
             return
         if path == "/prebuilt/cancel":
             # 停止当前预合成任务。POST 用 header / JSON，GET 用 query，
@@ -3013,7 +3403,7 @@ class Handler(BaseHTTPRequestHandler):
                 saved = self.app.prebuilt.save_realtime_audio(
                     payload.get("bookId"), payload.get("bookName", ""),
                     payload.get("voice", ""),
-                    payload.get("prebuiltText") or payload.get("text", ""),
+                    realtime_source(payload),
                     data, "mp3" if mime == "audio/mpeg" else "wav", duration)
             host = self.headers.get("Host", "%s:8766" % self.bind_host)
             # 非 wav（如 GPT-SoVITS 返回 mp3）只用 data URL，按真实 MIME 播放
@@ -3036,6 +3426,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    os.chdir(HERE)
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--host", default="0.0.0.0")
@@ -3043,7 +3434,7 @@ def main():
 
     cache_dir = os.path.join(HERE, "cache")
     load_gpt_policy()  # 显存策略从配置文件读入，与客户端是否在线无关
-    log("服务启动中 python=%s 端口=%d（GPT-SoVITS 音色，无本地基础模型）" % (sys.executable, args.port))
+    log("服务启动中 python=%s 端口=%d（本地语音）" % (sys.executable, args.port))
     try:
         app = TtsApp(cache_dir)
     except Exception:

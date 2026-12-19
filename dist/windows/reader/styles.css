@@ -203,8 +203,8 @@ body.toolbar-compact #toolbar .tool-label { display: none; }
   position: fixed; z-index: 90; top: 58px; right: 12px;
   width: 360px; max-width: calc(100vw - 24px); max-height: min(70vh, 520px);
   display: flex; flex-direction: column; overflow: hidden;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, .45);
+  background: var(--elev); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
 }
 .info-center.hidden { display: none; }
 .info-head {
@@ -407,6 +407,18 @@ body.sidebar-hidden #sidebar { display: none; }
 }
 .list-item:hover { border-color: var(--accent); }
 .list-item.active { border-color: var(--accent); background: var(--accent-soft); }
+.list-item[hidden] { display: none !important; }
+.list-item.toc-lv-0.toc-has-children .item-title { font-weight: 600; }
+.list-item.toc-lv-1 { padding-left: 26px; }
+.list-item.toc-lv-2 { padding-left: 42px; font-size: 13px; }
+.list-item.toc-lv-2 .item-title { opacity: .9; }
+.toc-toggle {
+  flex: none; width: 22px; height: 22px; margin: -2px -4px -2px -4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 5px; background: transparent; color: var(--muted);
+  font-size: 13px; line-height: 1; cursor: pointer; padding: 0;
+}
+.toc-toggle:hover { background: var(--accent-soft); color: var(--accent); }
 /* 当前章明确标出「当前」，不靠颜色猜 */
 .cur-badge {
   flex: none; font-size: 10px; font-weight: 700; line-height: 1;
@@ -442,10 +454,11 @@ body.sidebar-hidden #sidebar { display: none; }
 /* 自绘滚动条：不用系统原生条，浮在阅读区右侧。桌面显示，手机端隐藏。
    轨道本身不挡正文点击，只有滑块/轨道按下时才接管滚动。 */
 #custom-scrollbar {
-  position: absolute; top: 4px; right: 3px; bottom: 4px; width: 12px;
-  display: none; align-items: flex-start; justify-content: center;
-  padding: 2px 0; box-sizing: border-box; z-index: 22;
-  border-radius: 999px; background: var(--scroll-track);
+  position: absolute; top: 4px; right: 2px; bottom: 4px; width: 16px;
+  display: none; align-items: flex-start; justify-content: flex-end;
+  padding: 2px 3px 2px 5px; box-sizing: border-box; z-index: 22;
+  border-radius: 999px; background: transparent;
+  touch-action: none;
   opacity: 0; transition: opacity .15s; pointer-events: none;
 }
 #custom-scrollbar.visible { display: flex; opacity: .85; pointer-events: auto; }
@@ -477,15 +490,22 @@ body.sidebar-hidden #sidebar { display: none; }
 .topmore-menu button .ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .topmore-menu button:hover { background: var(--panel-2); }
 
-/* 手机垂直滚动条：默认淡出，滚动时淡入；可点轨道/拖滑块按比例跳转。
-   EPUB 真正滚动容器由适配器的 _scrollState() 提供，和桌面共用一套逻辑。 */
+/* 手机垂直滚动条：默认淡出，滚动时淡入。
+   轨道本身保持 pointer-events:none，绝不挡右侧空白处的正常划屏；
+   只给可见时的滑块用 ::before 扩出 38px×72px+ 隐形大热区，手指好抓且不误触。 */
 @media (max-width: 760px), (max-height: 520px) {
   #custom-scrollbar {
-    display: flex; right: 1px; top: 6px; bottom: 6px; width: 14px;
+    display: flex; right: 0; top: 6px; bottom: 6px; width: 16px;
+    padding: 2px 4px; background: transparent;
     opacity: 0; transition: opacity .25s; pointer-events: none;
   }
-  #custom-scrollbar.visible { opacity: .9; pointer-events: auto; }
-  #custom-scrollbar .thumb { width: 7px; }
+  #custom-scrollbar.visible { opacity: .9; pointer-events: none; }
+  #custom-scrollbar.dragging { opacity: 1; pointer-events: auto; }
+  #custom-scrollbar .thumb { position: relative; width: 8px; min-height: 44px; pointer-events: none; }
+  #custom-scrollbar.visible .thumb { pointer-events: auto; touch-action: none; }
+  #custom-scrollbar .thumb::before {
+    content: ""; position: absolute; top: -14px; bottom: -14px; right: -6px; left: -24px;
+  }
 }
 /* 按页阅读：盖住当前页组之外的列，避免缩放后露出被裁掉半截的相邻页 */
 .page-mask { position: absolute; top: 0; bottom: 0; width: 0; background: var(--bg); z-index: 2; }
@@ -511,9 +531,9 @@ body.sidebar-hidden #sidebar { display: none; }
   overflow: visible;
   transform-origin: 0 0;
 }
-body[data-font="serif"] { --reader-font: "SimSun", "Songti SC", Georgia, serif; }
+body[data-font="serif"] { --reader-font: ReaderSerif, "SimSun", "Songti SC", Georgia, serif; }
 body[data-font="sans"] { --reader-font: "Microsoft YaHei", "PingFang SC", Arial, sans-serif; }
-body[data-font="kai"] { --reader-font: KaiTi, STKaiti, "Kaiti SC", serif; }
+body[data-font="kai"] { --reader-font: ReaderKai, KaiTi, STKaiti, "Kaiti SC", serif; }
 
 #content p { margin: 0 0 var(--reader-para); text-indent: 2em; word-break: break-word; }
 #content h2, #content h3 { text-indent: 0; margin: 0 0 calc(var(--reader-para) + 8px); font-size: 1.15em; }
@@ -530,19 +550,113 @@ body[data-font="kai"] { --reader-font: KaiTi, STKaiti, "Kaiti SC", serif; }
 /* 已预合成/已下载的句子：青色下划线，和已读黄、朗读蓝互不冲突；朗读蓝优先级最高 */
 #content .tts-unit.pb-done { box-shadow: inset 0 -2px 0 var(--pb-mark); border-radius: 2px; }
 #content .tts-unit.pb-done.active { background: var(--active-mark); box-shadow: 0 0 0 1px var(--active-line), inset 0 -2px 0 var(--pb-mark); }
+
+/* ---- 正文标记样式预设（听书 → 高级切换，classic 为默认原样） ---- */
+/* 1. 雅致双线：极清爽，不遮文字 */
+body[data-mark-style="underline"] #content .tts-unit.read {
+  background: none; border-radius: 0;
+  text-decoration: underline; text-decoration-color: var(--read-mark);
+  text-decoration-thickness: 2px; text-underline-offset: 4px;
+}
+body[data-mark-style="underline"] #content .tts-unit.pb-done {
+  box-shadow: none;
+  border-bottom: 1.5px dotted var(--pb-mark); border-radius: 0;
+}
+body[data-mark-style="underline"] #content .tts-unit.active,
+body[data-mark-style="underline"] #content .tts-unit.read.active,
+body[data-mark-style="underline"] #content .tts-unit.pb-done.active {
+  background: var(--active-mark); border-radius: 4px; border-bottom: none; text-decoration: none;
+  box-shadow: inset 0 -2px 0 var(--active-line);
+}
+/* 2. 柔雾淡底：圆润轻柔，现代阅读器质感 */
+body[data-mark-style="tint"] #content .tts-unit.read {
+  background: color-mix(in srgb, var(--read-mark) 45%, transparent);
+  border-radius: 4px; padding: 1px 0;
+}
+body[data-mark-style="tint"] #content .tts-unit.pb-done {
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--pb-mark) 72%, transparent);
+  border-radius: 3px;
+}
+body[data-mark-style="tint"] #content .tts-unit.active,
+body[data-mark-style="tint"] #content .tts-unit.read.active,
+body[data-mark-style="tint"] #content .tts-unit.pb-done.active {
+  background: var(--active-mark); border-radius: 5px; padding: 1px 0;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--active-line) 60%, transparent);
+}
+/* 3. 暖纸墨韵：已读文字轻轻退后，未读与当前句更清晰 */
+body[data-mark-style="ink"] #content .tts-unit.read {
+  background: none; opacity: 0.62;
+}
+body[data-mark-style="ink"] #content .tts-unit.pb-done {
+  box-shadow: none; border-bottom: 1.5px dashed color-mix(in srgb, var(--pb-mark) 65%, transparent);
+}
+body[data-mark-style="ink"] #content .tts-unit.active,
+body[data-mark-style="ink"] #content .tts-unit.read.active,
+body[data-mark-style="ink"] #content .tts-unit.pb-done.active {
+  opacity: 1; background: var(--active-mark); border-radius: 4px; border-bottom: none;
+  box-shadow: -3px 0 0 var(--active-line);
+}
+/* 4. 极简专注：只柔和标出当前正在朗读的句子 */
+body[data-mark-style="clean"] #content .tts-unit.read:not(.active) { background: none; }
+body[data-mark-style="clean"] #content .tts-unit.pb-done:not(.active) { box-shadow: none; }
+body[data-mark-style="clean"] #content .tts-unit.active,
+body[data-mark-style="clean"] #content .tts-unit.read.active,
+body[data-mark-style="clean"] #content .tts-unit.pb-done.active {
+  background: var(--active-mark); border-radius: 4px;
+  box-shadow: inset 0 -2px 0 var(--active-line);
+}
+
 /* 标记显隐只认 body 的 data-marks（朗读/面板状态变化时由 JS 写入），与颜色样式彻底分开：
    改颜色/透明度不写这个属性，黄标不会因此消失；朗读蓝(.active)始终不受影响。 */
-body[data-marks="off"] #content .tts-unit.read:not(.active) { background: none; }
-body[data-marks="off"] #content .tts-unit.pb-done:not(.active) { box-shadow: none; }
+body[data-marks="off"] #content .tts-unit.read:not(.active) { background: none !important; text-decoration: none !important; opacity: 1 !important; }
+body[data-marks="off"] #content .tts-unit.pb-done:not(.active) { box-shadow: none !important; border-bottom: none !important; }
+
+/* 听书→高级里的标记样式预设选择器 */
+.mark-preset-block { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.mark-preset-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.mark-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.mark-preset-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--text); cursor: pointer; text-align: left;
+  transition: border-color .15s, background .15s;
+}
+.mark-preset-btn:hover { border-color: var(--accent); }
+.mark-preset-btn.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel-2)); }
+.mark-preset-name { font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+.mark-preset-desc { font-size: 11px; color: var(--muted); line-height: 1.25; }
 #content.pdf-page { padding: 0; column-width: auto; overflow-y: auto; text-align: center; }
 #content.pdf-page canvas { display: block; margin: 12px auto; max-width: 100%; box-shadow: 0 2px 18px rgba(0,0,0,.25); }
 #content.epub-content { padding: var(--reader-margin); }
-/* 滚动模式：上下顶满阅读区，不裁内容也不留白；左右仍用 --reader-margin 控制行宽。
+/* 滚动模式：上下顶满阅读区，不裁内容也不留白；
+   EPUB 滚动模式下把左右留白放进真正承载滚动的 .epub-container 自身，
+   让滚动容器铺满 100% 屏幕宽——手指按在最左/最右空白处也能走浏览器原生滚动，不再拖不动。
    按页模式依赖上下 padding 做固定书页版式，必须保留。 */
-body[data-reader-mode="scroll"] #content,
-body[data-reader-mode="scroll"] #content.epub-content {
+body[data-reader-mode="scroll"] #content {
   padding-top: 0;
   padding-bottom: 0;
+}
+/* 滚动模式只允许浏览器处理纵向手势：手指斜着上下滑时不再被判成左右翻页而吞掉滚动。 */
+body[data-reader-mode="scroll"] #viewport,
+body[data-reader-mode="scroll"] #content,
+body[data-reader-mode="scroll"] .epub-container {
+  touch-action: pan-y;
+}
+body[data-reader-mode="scroll"] #content.epub-content {
+  padding: 0;
+}
+/* 滚动模式下 epub.js 会按含 padding 的 clientWidth 给 .epub-view / iframe 写死像素宽度，
+   调大 --reader-margin 时右侧文字会被外层直接切掉一刀；强制跟净内容区 100% 同步自然折行。 */
+body[data-reader-mode="scroll"] #content.epub-content .epub-container {
+  padding-left: var(--reader-margin) !important;
+  padding-right: var(--reader-margin) !important;
+}
+body[data-reader-mode="scroll"] #content.epub-content .epub-container,
+body[data-reader-mode="scroll"] #content.epub-content .epub-view,
+body[data-reader-mode="scroll"] #content.epub-content .epub-view > iframe {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
 }
 /* 末尾抬升（大框）：TXT/MOBI 的正文是 absolute inset:0，给 #viewport 加 padding 撑不开滚动
    高度，必须在正文尾部用伪元素真正撑高，最后几句才能继续顶到起读位置。高度由 readerFollowLift
@@ -592,6 +706,10 @@ body[data-reader-mode="scroll"] #content.epub-content {
 .settings-group label.stack { gap: var(--desc-gap); }
 .settings-group label.stack .hint { margin-top: 0; }
 .settings-group label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+/* 排版浮层「行距」：标签+自动按钮+数值横排同一行，滑块仍在下一行 */
+.settings-group label .look-line-head { display: inline-flex; align-items: center; gap: 6px; }
+.ln-auto-btn { padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); color: var(--muted); font-size: 11px; cursor: pointer; }
+.ln-auto-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .settings-group label.stack input { width: 100%; }
 .settings-group select, .settings-group input[type="text"] {
   background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
@@ -702,10 +820,10 @@ body[data-reader-mode="scroll"] #content.epub-content {
 .copy-float:not(.hidden) {
   display: block; position: fixed; z-index: 115;
   top: calc(48px + env(safe-area-inset-top, 0px)); right: 10px;
-  width: min(280px, calc(100vw - 20px));
-  padding: 10px 12px 12px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  width: min(300px, calc(100vw - 20px));
+  padding: 16px;
+  background: var(--elev); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
 }
 .copy-float.hidden { display: none; }
 .copy-float-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 8px; }
@@ -835,7 +953,7 @@ body[data-reader-mode="scroll"] #content.epub-content {
 
 /* 桌面端选中文字后的「从这里朗读」浮标：只有明确点它才从选区起读 */
 .selection-read-btn {
-  display: none; position: fixed; z-index: 100; left: 0; top: 0;
+  display: none; position: fixed; z-index: 35; left: 0; top: 0;
   background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
   border-radius: 24px; padding: 10px 20px; font-size: 15px; cursor: pointer;
   box-shadow: 0 4px 16px rgba(0,0,0,.35); white-space: nowrap;
@@ -966,7 +1084,7 @@ body[data-reader-mode="scroll"] #content.epub-content {
   margin-bottom: 6px; color: var(--muted); font-size: 12px;
 }
 /* 按钮组整体右对齐、不拆行；手机端媒体查询里改为平分整宽 */
-.chapter-picker-head > span:last-child { display: flex; justify-content: flex-end; gap: 8px; white-space: nowrap; margin-top: 8px; }
+.chapter-picker-head > span:last-child { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; white-space: nowrap; margin-top: 8px; }
 .chapter-pick-list {
   /* 电脑端放大到约 18 行，选章节不用频繁滚；手机端在媒体查询里另压回小值 */
   max-height: 336px; overflow-y: auto; padding: 5px;
@@ -1006,10 +1124,17 @@ body[data-reader-mode="scroll"] #content.epub-content {
 /* 预合成进度：绿色=已完成、橙色=正在做、浅蓝=部分完成；与已朗读的黄色荧光笔区分 */
 .chapter-pick-item.pb-done { background: rgba(74, 222, 128, 0.14); border-left-color: #4ade80; }
 .chapter-pick-item.pb-doing { background: rgba(245, 158, 11, 0.18); border-left-color: #f59e0b; }
+.chapter-pick-item.pb-doing .ch-name::before { content: '合成中 · '; color: #bc7815; font-weight: 600; }
+#btn-delete-chapter-audio { margin-top: 6px; }
 .chapter-pick-item.pb-part { background: rgba(56, 189, 248, 0.12); border-left-color: #38bdf8; }
 .chapter-pick-item.has-remote { border-left-color: #38bdf8; }
 .chapter-pick-item.has-local { border-left-color: #4ade80; background: rgba(74, 222, 128, .10); }
 .chapter-pick-item.is-current .ch-name { color: var(--accent); }
+@keyframes chapter-locate-pulse {
+  0% { box-shadow: 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 26%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.chapter-pick-item.locate-flash { animation: chapter-locate-pulse 1.2s ease-out; }
 .pb-badge { float: right; font-weight: 700; }
 /* 章节状态已并入上面的勾选列表，不再单独占一个滚动区 */
 .prebuilt-storage { margin: 6px 0 4px; font-size: 12px; color: var(--accent); }
@@ -1072,10 +1197,6 @@ body[data-tts-exited="1"] #content .tts-unit.pb-done:not(.active) {
   #remote-prebuilt-status.mobile-only, #android-tts-hint.mobile-only {
     display: block; font-size: 11px; opacity: .8; line-height: 1.5; margin: 4px 0;
   }
-  #prebuilt-details #btn-prebuilt-start,
-  #prebuilt-details #btn-prebuilt-overwrite,
-  #prebuilt-details #btn-prebuilt-cancel,
-  #prebuilt-details #btn-prebuilt-refresh { display: none !important; }
   /* 手机上章节选择头部：摘要独占一行，三个按钮另起一行平分整宽，不再挤成一团 */
   .chapter-picker-head { display: block; }
   .chapter-picker-head > span:last-child { display: flex; margin-left: 0; margin-top: 8px; }
@@ -1153,7 +1274,12 @@ body[data-tts-exited="1"] #content .tts-unit.pb-done:not(.active) {
     -webkit-appearance: none; appearance: none;
   }
   .speed-float-row input[type="range"]::-webkit-slider-runnable-track {
-    height: 10px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border);
+    height: 10px; border-radius: 6px;
+    background: linear-gradient(90deg, var(--accent) var(--fill, 50%), var(--panel-2) var(--fill, 50%));
+    border: 1px solid var(--border);
+  }
+  .speed-float-row input[type="range"]::-moz-range-progress {
+    height: 10px; border-radius: 6px; background: var(--accent);
   }
   .speed-float-row input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none; appearance: none; width: 30px; height: 30px; border-radius: 50%;

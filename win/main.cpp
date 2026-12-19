@@ -26,6 +26,7 @@ static const UINT WM_MODEL_READY = WM_APP + 3;
 static const UINT WM_FIT_APPLY = WM_APP + 4;
 
 static HWND g_hwnd = nullptr;
+static bool g_restartRequested = false;
 static ICoreWebView2Controller* g_controller = nullptr;
 static ICoreWebView2* g_webview = nullptr;
 static HttpServer* g_server = nullptr;
@@ -515,6 +516,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
 
+    case WM_SETFOCUS:
+        if (g_controller) {
+            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        return 0;
+
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) != WA_INACTIVE && g_controller) {
+            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        return 0;
+
+    case WM_KEYDOWN:
+        if (wParam == VK_SPACE && !(lParam & 0x40000000)) {
+            if (g_controller) {
+                g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            if (g_webview) {
+                g_webview->ExecuteScript(
+                    L"if(window.readerToggleTtsPlayPause && !(window.readerIsTypingTarget && window.readerIsTypingTarget(document.activeElement))){window.readerToggleTtsPlayPause();}",
+                    nullptr);
+            }
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+
     case WM_TTS_DONE: {
         std::wstring* id = reinterpret_cast<std::wstring*>(lParam);
         if (id) {
@@ -561,7 +588,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_voice.Stop();
         if (g_server) g_server->Stop();
         // 关窗回收 GPT 显存（8766 继续常驻，朗读仍可用；下次用音色会自动重加载）
-        ReleaseGptProcessesOnExit();
+        if (!g_restartRequested) ReleaseGptProcessesOnExit();
         DestroyWindow(hwnd);
         return 0;
 
@@ -779,27 +806,26 @@ void FitWindow(HWND hwnd) {
     }
 }
 
-// 通用设置的「重启应用」：先排一个隐藏的延迟启动，再走正常关窗流程，
-// 这样贴合状态、服务看门台和进度落盘都跟手动关窗一致，不会留下旧进程占端口。
+// 先正常关窗，等 HTTP 服务和 WebView 释放完再启动新进程。
 void RestartApplication() {
+    if (!g_hwnd || g_restartRequested) return;
     TraceLife("RESTART", "reason=app-restart-button");
+    g_restartRequested = PostMessage(g_hwnd, WM_CLOSE, 0, 0) != FALSE;
+}
+
+static void RelaunchReader() {
     wchar_t exe[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring cmd = L"cmd.exe /c \"ping -n 2 127.0.0.1 >nul & start \"\" /b \"" +
-                       std::wstring(exe) + L"\"\"";
-    std::vector<wchar_t> buffer(cmd.begin(), cmd.end());
-    buffer.push_back(L'\0');
+    const DWORD len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi = {};
-    if (CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        if (pi.hProcess) CloseHandle(pi.hProcess);
-        if (pi.hThread) CloseHandle(pi.hThread);
+    if (len && len < MAX_PATH && CreateProcessW(exe, nullptr, nullptr, nullptr,
+            FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        MessageBoxW(nullptr, L"重新启动失败，请手动打开阅读器。", L"本地阅读器", MB_ICONERROR);
     }
-    if (g_hwnd) PostMessage(g_hwnd, WM_CLOSE, 0, 0);
 }
 
 void HandleWebMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
@@ -963,7 +989,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
     g_server = &server;
-    EnsureTtsServer(root);
+    // Port probing and Python startup must not block the first window.
+    std::thread([root]() { EnsureTtsServer(root); }).detach();
 
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -1067,7 +1094,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             RECT rc;
                             GetClientRect(g_hwnd, &rc);
                             controller->put_Bounds(rc);
+                            // 启动与页面加载完成后自动把键盘焦点交给 WebView2（落到 document.body，不触发放大镜跳控件），
+                            // 让用户一进软件或切回窗口后直接按空格即可暂停/继续朗读，无需先点鼠标。
+                            g_webview->add_NavigationCompleted(
+                                Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                    [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                                        if (g_controller && GetForegroundWindow() == g_hwnd) {
+                                            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                                        }
+                                        return S_OK;
+                                    }).Get(), nullptr);
                             g_webview->Navigate(L"http://127.0.0.1:8765/");
+                            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                             return S_OK;
                         }).Get());
             }).Get());
@@ -1092,5 +1130,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     if (g_controller) g_controller->Release();
     if (g_env) { g_env->Release(); g_env = nullptr; }
     CoUninitialize();
+    if (g_restartRequested) RelaunchReader();
     return 0;
 }

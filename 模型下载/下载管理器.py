@@ -1,17 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""通用模型下载管理器：多任务、可暂停/继续、断点续传、真实进度、下载后可选解压。
-
-别人克隆仓库后，双击「打开下载管理器.bat」即可打开本地网页：
-  - 内置任务（GPT-SoVITS 整合包、音色资产包）一键下载
-  - 可自行添加任意直链任务，填名字/网址/保存位置即可
-  - 每个任务独立「开始 / 暂停 / 继续 / 取消」，暂停后字节不再增长，继续从断点续传
-  - 支持 .tar.bz2 / .tar.gz / .zip / .7z 下载后自动解压（7z 需本机有 7-Zip 或 py7zr）
-  - 进度、速度、剩余时间实时显示；全部在本机 127.0.0.1:9897，不联网上传任何东西
-
-设计要点：下载在独立线程用 HTTP Range 分段写 .part 文件，暂停=停止读取并保留 .part，
-继续=从已下载字节数发 Range 请求接上；取消=删 .part。清单保存在 任务清单.json。
-"""
+"""从官方发行页下载并校验普通话多音色包。"""
 import json
 import os
 import re
@@ -23,7 +12,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,35 +21,6 @@ PORT = 9897
 CHUNK = 64 * 1024
 
 _lock = threading.Lock()
-
-
-def ensure_py7zr():
-    """确保 py7zr 可用（用于解压 .7z）。别人电脑啥都没装也能用：
-    1) 已装则直接用；2) 否则从项目自带 vendor/ 里的 wheel 离线安装（不联网）；
-    3) 都没有再尝试系统 7z.exe。返回 (module或None, 提示文字)。
-    """
-    try:
-        import py7zr  # type: ignore
-        return py7zr, ""
-    except ImportError:
-        pass
-    vendor = os.path.join(HERE, "vendor")
-    if os.path.isdir(vendor) and any(f.endswith(".whl") for f in os.listdir(vendor)):
-        # 装到项目内的 _deps 目录，不污染全局 Python，也不需管理员权限
-        target = os.path.join(HERE, "_deps")
-        try:
-            r = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--no-index",
-                 "--find-links", vendor, "--target", target, "--disable-pip-version-check", "py7zr"],
-                capture_output=True, text=True, timeout=180)
-            if r.returncode == 0 or os.path.isdir(os.path.join(target, "py7zr")):
-                if target not in sys.path:
-                    sys.path.insert(0, target)
-                import py7zr  # type: ignore
-                return py7zr, "已从项目自带依赖离线安装 7z 解压支持"
-        except Exception:
-            pass
-    return None, "7z 解压组件缺失：请把 模型下载/vendor/ 整个目录一起带上（无需联网）"
 
 
 def run_checkup():
@@ -109,13 +68,6 @@ def load_manifest():
         return data
     except Exception:
         return {"tasks": []}
-
-
-def save_manifest(data):
-    tmp = MANIFEST + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, MANIFEST)
 
 
 class Task:
@@ -287,7 +239,7 @@ class Task:
                 return
             # 下载流读完：校验大小
             final = os.path.getsize(self.part) if os.path.isfile(self.part) else 0
-            if self.size and final < self.size * 0.98:
+            if self.size and final != self.size:
                 self._set(state="error", downloaded=final,
                           error="下载不完整（%s / %s），点「继续」可重试" % (human(final), human(self.size)))
                 return
@@ -315,85 +267,37 @@ class Task:
             self.s["extract"]["text"] = text
 
     def _extract_run(self):
+        import hashlib, tempfile
+        from pathlib import Path
         try:
-            ext = self.path.lower()
-            os.makedirs(self.extract_to, exist_ok=True)
-            if ext.endswith((".tar.bz2", ".tbz2")):
-                mode = "r:bz2"
-            elif ext.endswith((".tar.gz", ".tgz")):
-                mode = "r:gz"
-            elif ext.endswith(".tar"):
-                mode = "r:"
-            elif ext.endswith(".zip"):
-                self._unzip()
-                return
-            elif ext.endswith(".7z"):
-                self._un7z()
-                return
-            else:
-                self._set_extract("无需解压（未知格式，文件已就位）", "done")
-                self._set(state="done")
-                return
-            with tarfile.open(self.path, mode) as tf:
-                members = tf.getmembers()
-                for i, m in enumerate(members, 1):
-                    # 防目录穿越
-                    norm = os.path.normpath(m.name).replace("\\", "/")
-                    if norm.startswith("/") or ".." in norm.split("/"):
-                        continue
-                    tf.extract(m, self.extract_to)
-                    if i % 20 == 0 or i == len(members):
-                        self._set_extract("已解压 %d / %d 个文件" % (i, len(members)))
-            self._set_extract("解压完成", "done")
+            self._set_extract("正在验证 SHA-256…")
+            with open(self.path, "rb") as src:
+                digest = hashlib.file_digest(src, "sha256").hexdigest()
+            if digest != self.cfg["sha256"]:
+                os.replace(self.path, self.path + ".invalid." + str(time.time_ns()))
+                raise ValueError("文件与官方包不一致，已隔离。请重新开始下载。")
+            root = Path(self.extract_to)
+            root.mkdir(exist_ok=True, parents=True)
+            folder = "vits-zh-aishell3"
+            self._set_extract("校验通过，正在解压…")
+            with tempfile.TemporaryDirectory(dir=root) as stage:
+                with tarfile.open(self.path, "r|bz2") as tf:
+                    for m in tf:
+                        if m.isfile():
+                            tf.extract(m, stage, filter="data")
+                model = Path(stage) / folder
+                if not (root / folder).exists():
+                    os.replace(model, root / folder)
+                else:
+                    for item in model.iterdir():
+                        os.replace(item, root / folder / item.name)
+            self._set_extract("安装完成，请重开阅读器选择音色", "done")
             self._set(state="done")
         except Exception as e:
-            self._set_extract("解压失败：" + str(e)[:200], "error")
-            self._set(state="done", error="下载完成但解压失败：" + str(e)[:200])
-
-    def _unzip(self):
-        with zipfile.ZipFile(self.path) as z:
-            names = z.namelist()
-            for i, name in enumerate(names, 1):
-                norm = os.path.normpath(name).replace("\\", "/")
-                if norm.startswith("/") or ".." in norm.split("/"):
-                    continue
-                z.extract(name, self.extract_to)
-                if i % 20 == 0 or i == len(names):
-                    self._set_extract("已解压 %d / %d 个文件" % (i, len(names)))
-        self._set_extract("解压完成", "done")
-        self._set(state="done")
-
-    def _un7z(self):
-        try:
-            import py7zr  # type: ignore
-            with py7zr.SevenZipFile(self.path, "r") as z:
-                z.extractall(self.extract_to)
-            self._set_extract("解压完成", "done")
-            self._set(state="done")
-            return
-        except ImportError:
-            pass
-        exe = shutil.which("7z") or shutil.which("7za")
-        if not exe:
-            for p in (r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"):
-                if os.path.isfile(p):
-                    exe = p
-                    break
-        if not exe:
-            self._set_extract("需安装 7-Zip 或 pip install py7zr 才能解压", "error")
-            self._set(state="done", error="文件已下载，但本机无法解压 .7z")
-            return
-        r = subprocess.run([exe, "x", self.path, "-o" + self.extract_to, "-y"],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            self._set_extract("7z 解压失败：" + (r.stderr or "")[:150], "error")
-            self._set(state="done")
-        else:
-            self._set_extract("解压完成", "done")
-            self._set(state="done")
+            self._set_extract("安装失败", "error")
+            self._set(state="error", error=str(e)[:200])
 
 
-# ---------- 任务表 ----------
 _tasks = {}
 
 
@@ -473,19 +377,6 @@ input:focus{border-color:#2563eb}
 <div id="check" class="chk"></div>
 <div id="list"></div>
 </div>
-<div class="box">
-<h1 style="font-size:18px">添加下载任务</h1>
-<div class="sub">填入任意直链即可下载，支持断点续传。保存路径相对项目根目录填写。</div>
-<div class="form">
-<div><label>任务名称</label><input id="f-name" style="width:100%" placeholder="例如：某模型"></div>
-<div><label>下载网址（直链）</label><input id="f-url" style="width:100%" placeholder="https://..."></div>
-<div class="full"><label>保存路径（相对项目根，含文件名）</label><input id="f-path" style="width:100%" placeholder="tts/models/xxx.tar.bz2"></div>
-<div><label>预期大小 MB（可留 0，自动识别）</label><input id="f-size" style="width:100%" type="number" value="0"></div>
-<div><label>下载后解压</label><select id="f-extract" style="width:100%"><option value="0">不解压</option><option value="1">解压到同目录</option></select></div>
-</div>
-<div class="btns"><button class="primary" id="btn-add">添加任务</button></div>
-<div class="msg" id="msg"></div>
-</div>
 </div>
 <script>
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
@@ -516,7 +407,7 @@ function card(d){
 async function tick(){
   try{
     const d=await (await fetch('/api?t='+Date.now())).json();
-    document.getElementById('list').innerHTML=d.tasks.map(card).join('')||'<div class="note">还没有任务，在下面添加。</div>';
+    document.getElementById('list').innerHTML=d.tasks.map(card).join('')||'<div class="note">找不到任务清单，请重新解压完整安装包。</div>';
     document.querySelectorAll('.card button').forEach(b=>{
       b.onclick=async()=>{
         const id=b.closest('.card').dataset.id, act=b.dataset.act;
@@ -549,17 +440,7 @@ document.getElementById('btn-check').onclick=async()=>{
     renderCheck(r);tip.textContent='检查完成 · '+r.summary.ok+' 就绪 / '+r.summary.warn+' 待启动 / '+r.summary.miss+' 缺失';
   }catch(e){tip.textContent='检查失败：'+e}
 };
-document.getElementById('btn-add').onclick=async()=>{
-  const body={name:document.getElementById('f-name').value.trim(),
-    url:document.getElementById('f-url').value.trim(),
-    path:document.getElementById('f-path').value.trim(),
-    size:parseInt(document.getElementById('f-size').value||'0'),
-    extract:document.getElementById('f-extract').value==='1'};
-  if(!body.name||!body.url||!body.path){document.getElementById('msg').textContent='名称、网址、保存路径都要填。';return}
-  const r=await (await fetch('/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
-  document.getElementById('msg').textContent=r.ok?('已添加：'+body.name):('失败：'+(r.error||''));
-  if(r.ok){['f-name','f-url','f-path'].forEach(i=>document.getElementById(i).value='');tick()}
-};
+
 tick();
 </script></body></html>"""
 
@@ -630,24 +511,6 @@ class Handler(BaseHTTPRequestHandler):
             elif act == "cancel":
                 t.do_cancel()
             self._json({"ok": True, "state": t.snapshot()["state"]})
-        elif self.path.startswith("/add"):
-            name = str(body.get("name", "")).strip()
-            url = str(body.get("url", "")).strip()
-            path = str(body.get("path", "")).strip()
-            if not name or not url or not path:
-                self._json({"ok": False, "error": "信息不全"})
-                return
-            tid = "u_" + re.sub(r"[^a-zA-Z0-9]", "", str(int(time.time() * 1000)))[-10:]
-            cfg = {"id": tid, "name": name, "url": url, "path": path,
-                   "size": int(body.get("size", 0) or 0),
-                   "extract": bool(body.get("extract", False)),
-                   "extract_to": os.path.splitext(path)[0] if body.get("extract") else "",
-                   "note": "自定义任务"}
-            data = load_manifest()
-            data.setdefault("tasks", []).append(cfg)
-            save_manifest(data)
-            rebuild_tasks()
-            self._json({"ok": True, "id": tid})
         else:
             self._json({"ok": False, "error": "未知操作"})
 
