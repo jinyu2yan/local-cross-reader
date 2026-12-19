@@ -17,6 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                      # 项目根（下载管理器放在根下的 模型下载/）
 MANIFEST = os.path.join(HERE, "任务清单.json")
+sys.path.insert(0, HERE)
+from pathlib import Path
+import gsv_install as gsv
 PORT = 9897
 CHUNK = 64 * 1024
 
@@ -99,9 +102,15 @@ class Task:
 
     def _probe_total(self):
         """启动时按已有文件推断进度（续传友好）。"""
+        if self.id != "aishell3" and gsv.installed(self.id):
+            self.s.update(state="done", downloaded=self.size)
+            self.s["extract"].update(state="done", text="已安装，共用一个 GPT 底座")
+            return
         if self.path and os.path.isfile(self.path):
             self.s["downloaded"] = os.path.getsize(self.path)
-            self.s["state"] = "done"
+            self.s["state"] = "idle"
+            if self.id == "aishell3" and (Path(self.extract_to)/"vits-zh-aishell3/vits-aishell3.onnx").is_file():
+                self.s["state"] = "done"
         elif self.part and os.path.isfile(self.part):
             self.s["downloaded"] = os.path.getsize(self.part)
             self.s["state"] = "paused"
@@ -185,6 +194,8 @@ class Task:
     def _run(self):
         self._set(state="downloading", error="", speed=0, eta="")
         try:
+            if self.id != "aishell3":
+                gsv.preflight(self.id, Path(self.path))
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             existing = os.path.getsize(self.part) if os.path.isfile(self.part) else 0
             # 若已完成文件存在，直接跳过
@@ -194,6 +205,10 @@ class Task:
                 return
 
             headers = {"User-Agent": "Mozilla/5.0"}
+            if existing == self.size and existing:
+                os.replace(self.part, self.path)
+                self._finish_extract()
+                return
             if existing > 0:
                 headers["Range"] = "bytes=%d-" % existing
             req = urllib.request.Request(self.url, headers=headers)
@@ -276,6 +291,11 @@ class Task:
             if digest != self.cfg["sha256"]:
                 os.replace(self.path, self.path + ".invalid." + str(time.time_ns()))
                 raise ValueError("文件与官方包不一致，已隔离。请重新开始下载。")
+            if self.id != "aishell3":
+                gsv.install(self.id, Path(self.path), self._set_extract)
+                self._set_extract("安装完成，重开阅读器即可选择音色", "done")
+                self._set(state="done")
+                return
             root = Path(self.extract_to)
             root.mkdir(exist_ok=True, parents=True)
             folder = "vits-zh-aishell3"
@@ -372,7 +392,7 @@ input:focus{border-color:#2563eb}
 <div class="wrap">
 <div class="box">
 <h1>模型下载管理器</h1>
-<div class="sub">按顺序装完下面任务，点「一键体检」看是否全部就绪。每个任务可单独「开始 / 暂停 / 继续 / 取消」，暂停后从断点接上。全部在本机运行。</div>
+<div class="sub">普通话 174 音色与 GPT 独立可选。GPT 底座二选一，完成后可加装大肥鱼。已有压缩包放入「模型下载」后点开始。</div>
 <div class="btns"><button class="primary" id="btn-check">一键体检（看还差什么）</button><span id="chk-tip" class="sub" style="margin:0"></span></div>
 <div id="check" class="chk"></div>
 <div id="list"></div>
@@ -411,9 +431,9 @@ async function tick(){
     document.querySelectorAll('.card button').forEach(b=>{
       b.onclick=async()=>{
         const id=b.closest('.card').dataset.id, act=b.dataset.act;
-        await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json'},
+        const result=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({id:id,act:act})});
-        tick();
+        const reply=await result.json(); if(!reply.ok)alert(reply.error);
       };
     });
   }catch(e){}
@@ -501,6 +521,11 @@ class Handler(BaseHTTPRequestHandler):
             act = body.get("act", "")
             if not t:
                 self._json({"ok": False, "error": "任务不存在"})
+                return
+            if act in ("start", "resume") and t.id in ("gsv", "gsv50") and any(
+                    x is not t and x.id in ("gsv", "gsv50") and x.s["state"] in
+                    ("downloading", "extracting", "paused") for x in _tasks.values()):
+                self._json({"ok": False, "error": "两个底座只选一个，请先完成或取消上一个下载"})
                 return
             if act == "start":
                 t.start()

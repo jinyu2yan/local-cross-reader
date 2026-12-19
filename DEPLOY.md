@@ -2,6 +2,16 @@
 
 普通用户请先看 [安装与音色下载](README.md)。Windows 压缩包和 GitHub 源码目录均从根目录的「启动阅读器.bat」启动。不要把运行环境与阅读器分开。
 
+## GPT-SoVITS 官方直链
+
+如果内置下载不稳定，可以在浏览器里下载，文件保留原名，放到根目录的「模型下载」文件夹，打开下载管理器，点击对应任务的「开始」。下载器会校验本地文件，再自动装配。两个 7z 文件二选一，安装完底座后再选大肥鱼。
+
+- [GPT-SoVITS v5 · 标准版（含普通话解说男声）](https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/GPT-SoVITS-v5-20261005.7z) — <code>GPT-SoVITS-v5-20261005.7z</code>
+- [GPT-SoVITS v5 · RTX 50 系专用（含普通话解说男声）](https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/GPT-SoVITS-v5-20261005nvidia50x0.7z) — <code>GPT-SoVITS-v5-20261005nvidia50x0.7z</code>
+- [选装 · 大肥鱼（限非商业用途）](https://www.modelscope.cn/datasets/YinZilu/da-fei-yu-girl-voice-zh/resolve/master/train/audio/dwg_0002.mp3) — <code>dwg_0002.mp3</code>
+
+大肥鱼样本由尹紫鹭幻想社（Bilibili）发布，限非商业用途，转换为 WAV 后配对使用。[来源、署名与许可](模型下载/音色来源.md)。解说男声采用 AISHELL-3 SSB00730202。此音色并非微软或 B 站提供的官方声音。
+
 ## 从旧版带回自己的 GPT-SoVITS 音色
 
 仅适用于原来就在用本阅读器定制整合包、有权使用对应模型和参考声音的用户。建议复制到新目录测试，保留旧版备份。

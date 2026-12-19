@@ -8,7 +8,7 @@
 
 | 设备 | 下载正式版 | 第一次打开 |
 | --- | --- | --- |
-| Windows | [下载 Windows 压缩包](https://github.com/jinyu2yan/local-cross-reader/releases/download/v3.240-code350/LocalReader-win-x64-v3.240.zip) | **解压整个文件夹**到可写目录，双击「启动阅读器.bat」。不要单独拖出 exe。 |
+| Windows | [下载 Windows 压缩包](https://github.com/jinyu2yan/local-cross-reader/releases/download/v3.240-code350/LocalReader-win-x64-v3.240-voices.zip) | **解压整个文件夹**到可写目录，双击「启动阅读器.bat」。不要单独拖出 exe。 |
 | Android | [下载 Android 安装包](https://github.com/jinyu2yan/local-cross-reader/releases/download/v3.240-code350/Reader.apk) | 在手机上打开 Reader.apk，按系统提示安装。 |
 | 其他版本 | [所有正式版和更新说明](https://github.com/jinyu2yan/local-cross-reader/releases) | 在 Assets 中选择上面对应的文件。Source code 是源码。 |
 
@@ -22,6 +22,26 @@ Windows 版自带语音运行环境。若打开后窗口空白，请先安装微
 2. 打开书，调整字号、行距、背景和翻页方式。支持 TXT、EPUB、PDF、MOBI、AZW3、Markdown、HTML、DOCX。扫描版 PDF 没有可提取的文字时无法直接朗读。
 3. 点耳机图标打开听书面板。只想听系统声音，在「朗读设置 → 语音引擎」选择 Windows 或安卓离线语音即可，无需下载模型。
 
+## 电脑上怎么选声音？
+
+| 想听的声音 | 需要下载什么 | 适合谁 |
+| --- | --- | --- |
+| 系统自带语音 | 无 | 只想马上开始听 |
+| 普通话 001–174 | AISHELL-3，约 147 MB | 没有独显，或想多试几种音色 |
+| 普通话解说男声（菜单里叫「云希风」） | GPT-SoVITS v5 底座，约 10–11 GB，安装时配好参考音频 | 有 NVIDIA 显卡，想听 GPT 朗读 |
+| 大肥鱼 · 甜美女声 | 与解说男声共用底座，再下载约 71 KB 的参考录音 | 仅限非商业使用 |
+
+**已经下载过 3.240，音色管理器只看到 174 个普通话音色？** [下载语音扩展包](https://github.com/jinyu2yan/local-cross-reader/releases/download/v3.240-code350/LocalReader-GPT-voices-3.240.zip)。退出阅读器和下载管理器，把压缩包里的「模型下载」目录合并到「启动阅读器.bat」旁，替换同名下载器文件。若旧下载器仍在运行，重启电脑后再试。本页顶部新版 Windows 压缩包已含这个扩展，无需额外操作。
+
+## 安装 GPT-SoVITS 的两款声音
+
+1. Windows 听书面板 → **朗读设置 → 安装 / 检查语音模型**。预留至少 33 GB 空间，建议装在固态硬盘。
+2. **只选一份底座**。RTX 50 系选「RTX 50 系专用」，其他受支持的 NVIDIA 显卡选「标准版」。点击「开始」，等待下载、校验和解压结束。普通话解说男声会一起安装。
+3. 想听大肥鱼，再点「选装 · 大肥鱼」的「开始」。数据来源为尹紫鹭幻想社（Bilibili）[大肥鱼语音数据集](https://www.modelscope.cn/datasets/YinZilu/da-fei-yu-girl-voice-zh)，使用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)，安装时将 MP3 转为 WAV。
+4. 点 **一键体检**。重开阅读器，选「AI 自然语音」，在「音色」里选「大肥鱼」或「云希风解说男声」。首次使用会加载模型。手机要听这些音色，请在电脑预合成后下载章节。
+
+已装个人版 GPT 的用户请保留原目录。下载器不会替换已有的底座或参考音色。需要浏览器下载时，请看[官方直链和安装位置](DEPLOY.md)。[查看录音来源及许可](模型下载/音色来源.md)。
+
 ## 在电脑上安装 174 个普通话音色
 
 **一次下载约 147 MB，包含所有音色，无需独立显卡。** 解压后需要额外磁盘空间。下载完成后，朗读在电脑上离线运行。
@@ -34,7 +54,7 @@ Windows 版自带语音运行环境。若打开后窗口空白，请先安装微
 
 **下载器连不上 GitHub？** 用浏览器[下载同一个官方压缩包](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-zh-aishell3.tar.bz2)，保持文件名为 <code>vits-zh-aishell3.tar.bz2</code>，原样放入「模型下载」文件夹。再打开下载器点「开始」，就会校验并安装本地文件。
 
-音色包由 [sherpa-onnx 项目](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) 提供，下载前请查看来源及使用条件。发布包不含第三方角色录音、个人微调权重或私人书籍。174 个普通话音色与个人版的角色音色是两套不同的声音。已有兼容的 GPT-SoVITS 资源可看[进阶说明](DEPLOY.md)。
+音色包由 [sherpa-onnx 项目](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) 提供，下载前请查看来源及使用条件。发布包包含一条有开放许可的普通话参考录音，不含私人微调权重、个人书籍或未经确认的角色语音包。174 个普通话音色与个人版的角色音色是两套不同的声音。已有兼容的 GPT-SoVITS 资源可看[进阶说明](DEPLOY.md)。
 
 ## 手机接着读，出门离线听
 

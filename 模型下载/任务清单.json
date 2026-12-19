@@ -10,6 +10,39 @@
       "extract": true,
       "extract_to": "ai-voice",
       "note": "来自 sherpa-onnx 官方仓库。无需独立显卡。下载后自动校验、解压。完成后点一键体检，再重开阅读器选择音色。"
+    },
+    {
+      "id": "gsv",
+      "name": "GPT-SoVITS v5 · 标准版（含普通话解说男声）",
+      "url": "https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/GPT-SoVITS-v5-20261005.7z",
+      "size": 10869111823,
+      "sha256": "2c1cd034af0e76854a8023d0f1fd6156ef2414bcfd5c88aae3309e1263e0fffe",
+      "path": "模型下载/GPT-SoVITS-v5-20261005.7z",
+      "extract": true,
+      "extract_to": "ai-voice",
+      "note": "仅需选一个底座。需要 NVIDIA 显卡和约 33 GB 可用空间。使用 OpenSLR AISHELL-3 录音，菜单名为云希风解说男声。"
+    },
+    {
+      "id": "gsv50",
+      "name": "GPT-SoVITS v5 · RTX 50 系专用（含普通话解说男声）",
+      "url": "https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/GPT-SoVITS-v5-20261005nvidia50x0.7z",
+      "size": 10644626883,
+      "sha256": "27b269fc1c53823dc9d404ada83f4444b300e455011db9861ec72e01b6fc5d5e",
+      "path": "模型下载/GPT-SoVITS-v5-20261005nvidia50x0.7z",
+      "extract": true,
+      "extract_to": "ai-voice",
+      "note": "仅需选一个底座。需要 NVIDIA 显卡和约 33 GB 可用空间。使用 OpenSLR AISHELL-3 录音，菜单名为云希风解说男声。"
+    },
+    {
+      "id": "dafeiyu",
+      "name": "选装 · 大肥鱼（限非商业用途）",
+      "url": "https://www.modelscope.cn/datasets/YinZilu/da-fei-yu-girl-voice-zh/resolve/master/train/audio/dwg_0002.mp3",
+      "size": 71470,
+      "sha256": "c5b67b33120199ea9f3707e7f33f53b7c398195ec9bb6ba906f77fa46b625a91",
+      "path": "模型下载/dwg_0002.mp3",
+      "extract": true,
+      "extract_to": "ai-voice",
+      "note": "先装上方任一 GPT 底座。尹紫鹭幻想社（Bilibili），CC BY-NC 4.0。下载第 2 条原始录音并转为 WAV。来源与许可见音色来源.md。"
     }
   ]
 }
